@@ -1,5 +1,5 @@
 // Keeps the app's own files so it opens without a signal. The trips are kept by app.js, not here.
-const CACHE='work-travel-18',FILES=['./','app.js','style.css','manifest.webmanifest','icon-192.png','fonts/montserrat.woff2','fonts/cormorant-garamond-600.woff2'];
+const CACHE='work-travel-19',FILES=['./','app.js','style.css','manifest.webmanifest','icon-192.png','fonts/montserrat.woff2','fonts/cormorant-garamond-600.woff2'];
 addEventListener('install',e=>{skipWaiting();e.waitUntil(caches.open(CACHE).then(c=>c.addAll(FILES)))});
 addEventListener('activate',e=>e.waitUntil(caches.keys().then(k=>Promise.all(k.filter(x=>x!=CACHE).map(x=>caches.delete(x)))).then(()=>clients.claim())));
 addEventListener('fetch',e=>{

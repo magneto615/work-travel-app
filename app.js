@@ -325,17 +325,26 @@ function checklist(t){
   const row=x=>{const i=`<i class="tick ${x.done?'on':''}">${x.done?icon('M5 12.5l4.5 4.5L19 7.5'):''}</i><span><b>${esc(x.text)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>`;
     return x.key||x.own?`<div class="ck ${x.done?'done':''}"><button role="checkbox" aria-checked="${x.done}" ${x.own?`data-todo="${esc(x.own)}"`:`data-ck="${x.key}"`}>${i}</button>${x.own?`<button class="x" data-untodo="${esc(x.own)}" aria-label="Delete ${esc(x.text)}">${icon('M6 6l12 12M18 6L6 18')}</button>`:''}</div>`
       :x.tab=='trip'?`<div class="ck ${x.done?'done':''}"><div>${i}</div></div>`:`<div class="ck ${x.done?'done':''}"><button data-go="t-${esc(t.id)}-${x.tab}">${i}${icon('M9 6l6 6-6 6')}</button></div>`};
-  const own=(t.todos||[]).map(x=>({...x,own:x.id})),all=[...go,...on,...after,...own],now=s=='new'?go:s=='active'?on:after;
-  const part=(k,name,a)=>a.length?fold(t.id+'ck'+k,a==now&&a.some(x=>!x.done),name,`${a.filter(x=>x.done).length} of ${a.length} done`,a.map(row).join(''),(a.every(x=>x.done)?'ok ':'')+'sec cks'):'';
-  return st('Checklist',`<span class="m">${all.filter(x=>x.done).length} of ${all.length} done</span>`)+`<div class="folds">${part('go','Before you go',go)}${part('on','On the trip',on)}${part('after','After you get back',after)}</div>`+
-    `<div class="sec cks">${own.map(row).join('')}<div class="own"><textarea id="n-todo" data-draft="todo${esc(t.id)}" rows="1" aria-label="New checklist item" placeholder="Add your own item">${esc(drafts['todo'+t.id]||'')}</textarea><button class="chkb" data-addtodo>Add</button></div></div>`;
+  // What is left for this part of the trip comes first. Everything else, done or for later, is one tap away.
+  const own=(t.todos||[]).map(x=>({...x,own:x.id})),all=[...go,...on,...after,...own],now=[...(s=='new'?go:s=='active'?[...go.filter(x=>!x.key),...on]:after),...own].filter(x=>!x.done);
+  const part=(name,a)=>a.length?`<p class="ckh">${name}</p>`+a.map(row).join(''):'';
+  return st('To do',`<span class="m">${all.filter(x=>x.done).length} of ${all.length} done</span>`)+`<div class="folds"><div class="sec cks">${now.length?now.map(row).join(''):`<p class="m">Nothing to do ${s=='new'?'before you go':'right now'}.</p>`}<div class="own"><textarea id="n-todo" data-draft="todo${esc(t.id)}" rows="1" aria-label="New checklist item" placeholder="Add your own item">${esc(drafts['todo'+t.id]||'')}</textarea><button class="chkb" data-addtodo>Add</button></div></div>`+
+    fold(t.id+'ckall',false,'Whole checklist','Before, during and after the trip',part('Before you go',go)+part('On the trip',on)+part('After you get back',after)+part('Your own',own),'sec cks')+'</div>';
+}
+// What you need in your hand on the road: times, confirmation numbers to copy, and the address.
+function atHand(t){
+  const what=b=>(b.detail||'').split(/\.\s+/).map(x=>x.replace(/\.$/,'')).filter(x=>x&&!/^fare\b/i.test(x)).slice(0,2);
+  const rows=['flight','car','hotel'].flatMap(k=>books(t,k)).map(b=>`<div class="hand"><span><b>${esc(b.title)}</b>${what(b).map(x=>`<small>${esc(x)}</small>`).join('')}</span>${b.conf?`<button data-copyconf="${esc(b.conf)}" aria-label="Copy confirmation ${esc(b.conf)}">${esc(b.conf)}${icon('M9 9h11v11H9zM5 15H4V4h11v1')}</button>`:''}</div>`);
+  if(t.where)rows.push(`<div class="hand"><span><b>${esc(t.contact||'Customer site')}</b><small>${esc(t.where)}</small></span><a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener">Map</a></div>`);
+  return rows.length?st('At hand')+`<div class="sec">${rows.join('')}</div>`:'';
 }
 function tripTab(t){
   const s=status(t),line=(a,b)=>`<div class="row"><small>${a}</small><span style="flex:none;max-width:65%;text-align:end">${b}</span></div>`;
-  return claudeNotes(t)+checklist(t)+st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
-  st('Dates',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="sec">${line('Leave',esc(short(t.start)))}${line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))}${line('Return',esc(short(t.end)))}</div>`+
-  st('GSA rates')+`<div class="sec">${inp(t,'mie','Meals per day','Add rate','inputmode="decimal"')}${inp(t,'lodging','Lodging per night','Add rate','inputmode="decimal"')}</div>`+
-  st('Notes for Claude')+`<div class="sec"><textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea></div>`+
+  const sub=[t.so||'No sales order yet',t.mie?`GSA ${usd(t.mie)} meals`:'',t.lodging?`${usd(t.lodging)} lodging`:''].filter(Boolean).join(', ').replace(/\.00/g,'');
+  return claudeNotes(t)+(s=='new'&&!books(t).length?checklist(t)+atHand(t):atHand(t)+checklist(t))+st('Details',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="folds">`+fold(t.id+'info',false,'Dates, sales order and rates',esc(sub),
+    line('Leave',esc(short(t.start)))+line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))+line('Return',esc(short(t.end)))+
+    inp(t,'contact','Contact','Add contact')+inp(t,'so','Sales order or project','Add number')+inp(t,'mie','GSA meals per day','Add rate','inputmode="decimal"')+inp(t,'lodging','GSA lodging per night','Add rate','inputmode="decimal"'),'sec')+
+    fold(t.id+'ask',false,'Notes for Claude',esc(!t.ask?'Anything Claude should know':t.ask.length>60?t.ask.slice(0,57).trim()+'…':t.ask),`<textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea>`,'sec')+'</div>'+
   claudeNotes(t,true)+(s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
 }
 // Flights come as single legs: leg 'out' or 'back', each picked on its own. A round trip total can depend on the
@@ -428,21 +437,24 @@ function reportTab(t){
   let h='';
   if(rep?.kinesys)h+=`<div class="sec p" style="margin-top:14px"><h3>${rep.submitted?'Submitted':'Filed as a draft'} in Kinesys as ${esc(rep.kinesys)}</h3>${rep.submitted||t.completed?'':'<p style="margin-top:6px">Submit it in Kinesys, then mark this trip done.</p><button class="btn wide" data-complete>I submitted it</button>'}</div>`;
   else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
-  h+=st('Expenses','<button class="txt" data-form="expense">Add expense</button>')+`<div class="sec">`+
-  (r.exp.length?r.exp.map(l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`).join(''):'<div class="row">Booked travel, per diem meals and per diem hotels appear here on their own.</div>')+
+  const row=l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`;
+  const meals=r.exp.filter(l=>l.code=='T5'),rest=r.exp.filter(l=>l.code!='T5'),part=meals.filter(l=>l.amount<cents(t.mie)).length;
+  if(!rep?.kinesys){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.miss.length?`<p>Still missing:</p><ul>${r.miss.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:'<p>Nothing is missing.</p>');
+    if(!over)h+=`<p class="m" style="margin-top:10px">Opens ${esc(short(t.end))}, your last day.</p>`;
+    else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.miss.length?`Approve with ${plural(r.miss.length,'item')} missing`:'Approve report'}</button>`;
+    h+='</div>'}
+  h+=st('Expenses','<button class="txt" data-form="expense">Add expense</button>')+`<div class="sec">${rest.map(row).join('')}`+
+  (meals.length?`<details class="meals" data-fold="${esc(t.id)}meals" ${folds[t.id+'meals']?'open':''}><summary class="row"><span><b>Per diem meals, ${plural(meals.length,'day')}</b><small>${part?`${meals.length-part} full, ${part} at 75%`:'All at the full GSA rate'}</small></span><span class="amt">${usd(meals.reduce((n,l)=>n+l.amount,0))}</span>${icon('M6 9l6 6 6-6')}</summary>${meals.map(row).join('')}</details>`:'')+
+  (r.exp.length?'':'<div class="row">Booked travel, per diem meals and per diem hotels appear here on their own.</div>')+
   `<div class="total"><span>Expense total</span><span>${usd(r.total)}</span></div></div>`+
   st('Hours')+`<div class="sec">${r.time.length?r.time.map(l=>`<div class="row"><span><b>${esc(l.desc)}</b><small>${esc(short(l.date))}, ${clock(l.from)} to ${clock(l.to)}</small></span><span class="amt">${l.hours} h</span></div>`).join(''):'<div class="row">No hours entered yet. Add them on the Days tab.</div>'}</div>${r.time.length?'<p class="m">Kinesys works out overtime and labor charges.</p>':''}`+
   st('Notes',r.notes?'<button class="txt" data-copy>Copy notes</button>':'')+`<div class="sec p"><p class="notes">${r.notes?esc(r.notes):'Notes from each day are put together here.'}</p></div>`;
-  if(!rep?.kinesys){h+=st('Approve')+`<div class="sec p">`+(r.miss.length?`<p>Still missing:</p><ul>${r.miss.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:'<p>Nothing is missing.</p>');
-    if(!over)h+=`<p class="m" style="margin-top:10px">You can approve from ${esc(short(t.end))}.</p>`;
-    else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.miss.length?`Approve with ${plural(r.miss.length,'item')} missing`:'Approve report'}</button>`;
-    h+='</div>'}
   return h;
 }
 const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],report:['Report',reportTab]};
 function tripView(t,dt){
   const n=next(t);
-  return`<div class="dt"><div><h2>${esc(t.customer)}</h2><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">${esc(n.text)}</p></div></div><nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${n.you&&n.tab==k&&k!=dt?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
+  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">${esc(n.text)}</p></div></div><nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${n.you&&n.tab==k&&k!=dt?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
 }
 /* ---------- Contacts, laid out like the Kinesys phone app: companies with their people inside ---------- */
 let people=null,cstate='',cquery='',climit=60;const opened=new Set();
@@ -520,10 +532,10 @@ function render(){
   const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
   if(typing()&&state=='ready')return;
   let h=gate();
-  const page=location.hash=='#contacts',refresh=`${page||location.hash=='#settings'?'':checkBtn()}<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>`;
+  const page=location.hash=='#contacts',refresh=`${page||cur||location.hash=='#settings'?'':checkBtn()}<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>`;
   if(!h&&page){if(!people&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
   if(!h&&location.hash=='#settings')h=head(refresh,'Settings')+settingsView()+dock();
-  if(!h)h=head(refresh)+(problem?`<p class="m warn" style="padding:8px 16px">${esc((problem==explain({code:'offline'})?'No connection.':problem)+` Showing your trips as of ${at(mem('wt:docs')?.at||Date.now())}.`)}</p>`:'')+
+  if(!h)h=head(refresh,cur?esc(cur.customer):'Travel')+(problem?`<p class="m warn" style="padding:8px 16px">${esc((problem==explain({code:'offline'})?'No connection.':problem)+` Showing your trips as of ${at(mem('wt:docs')?.at||Date.now())}.`)}</p>`:'')+
     `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
   document.body.classList.toggle('open',!!cur&&state=='ready');
   if(h!==last){$('#app').innerHTML=last=h}
@@ -696,8 +708,9 @@ document.addEventListener('click',async e=>{
     else if('pushoff'in d){b.disabled=true;await deviceOff();render()}
     else if('testpush'in d){b.disabled=true;await store.testNotice();toast('Test sent');b.disabled=false}
     else if('retry'in d){state='loading';render();await store.load()}
+    else if(d.copyconf){await navigator.clipboard.writeText(d.copyconf);toast(d.copyconf+' copied')}
     else if('copy'in d){await navigator.clipboard.writeText(report(cur).notes);toast('Notes copied')}
-  }catch(x){b.disabled=false;last='';render();toast('copy'in d?'Could not copy. Select the notes text instead.':fail(x))}
+  }catch(x){b.disabled=false;last='';render();toast('copy'in d||d.copyconf?'Could not copy. Press and hold the text instead.':fail(x))}
 });
 document.addEventListener('change',async e=>{
   const k=e.target.dataset?.notice;if(!k)return;const on=e.target.checked;e.target.blur();
