@@ -311,7 +311,7 @@ const folds={};
 const fold=(key,open,title,sum,body,cls='')=>`<details class="fold ${cls}" data-fold="${esc(key)}" ${folds[key]??open?'open':''}><summary><span><b>${title}</b>${sum?`<small>${sum}</small>`:''}</span>${icon('M6 9l6 6 6-6')}</summary><div>${body}</div></details>`;
 const optRow=(o,on,main,sub,price)=>{const u=https(o.url);return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}</div>`};
 function flightLegs(t){
-  const out=pickOne(t,'flightOut'),back=pickOne(t,'flightBack'),f=fare(t,out,back),est=x=>x?usd0(num(x.price))+(x.est?' est.':''):'';
+  const out=pickOne(t,'flightOut'),back=pickOne(t,'flightBack'),f=fare(t,out,back),est=x=>x?usd0(num(x.price))+(x.est?' est.':''):'Not checked';
   const low=o=>{const a=legs(t,'back').map(b=>fare(t,o,b)).filter(x=>x?.price!=null).sort((x,y)=>x.price-y.price)[0];return a?'from '+usd0(num(a.price)):''};
   const list=(leg,p,other)=>`<div class="olist">${legs(t,leg).map(o=>optRow(o,p?.id==o.id,esc(legText(o)),esc([o.title,o.detail].filter(Boolean).join(', ')),leg=='out'?(back?est(fare(t,o,back)):low(o)):other?est(fare(t,other,o)):'')).join('')||'<p class="m">No flights yet.</p>'}</div>`;
   const part=(leg,name,p,other)=>{const any=p||legs(t,leg)[0];return fold(t.id+leg,!p&&(leg=='out'||!!other),name+(any?`, ${esc(dayOf(any.depart))}`:''),p?esc(legText(p)+', '+p.title):'Choose one',list(leg,p,other),'sub')};
