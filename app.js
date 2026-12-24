@@ -138,6 +138,10 @@ function tripDays(t){
   }
   return out;
 }
+// A hotel marked per diem goes on the report at the GSA lodging rate for every night away, with no booking or receipt.
+// A hotel booking, or a hotel expense typed in, takes its place so the hotel is never charged twice.
+const perDiemNights=t=>tripDays(t).slice(0,-1).filter(d=>d.kind!='off').length;
+const perDiemHotel=t=>!!t.hotelPerDiem&&perDiemNights(t)>0&&!books(t,'hotel').length&&!list('expenses',t.id).some(e=>e.code=='T4');
 const noted=d=>!!(d.done||d.issues||d.settings||d.recs);
 function report(t){
   const days=tripDays(t),now=today(),time=[],exp=[],miss=[];
@@ -155,11 +159,12 @@ function report(t){
       if(b.total!=null&&g>b.total){l.amount=g;l.desc=`GSA lodging rate, ${plural(b.nights,'night')}`;l.note=`Higher than the hotel bill of ${usd(b.total)}`}}
     exp.push(l);
   }
+  if(perDiemHotel(t)&&t.lodging){const n=perDiemNights(t);exp.push({date:t.start,code:'T4',desc:`GSA lodging rate, ${plural(n,'night')}`,vendor:'Per Diem',amount:cents(t.lodging*n),perDiem:true,edit:['trip',t.id],note:`${usd(t.lodging)} a night`})}
   for(const e of list('expenses',t.id))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:e.amount,receipt:!!e.receipt,edit:['expense',e.id],note:''});
   exp.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.code.localeCompare(b.code));
   if(!t.so)miss.push('Sales order or project number');
   if(!t.mie)miss.push('GSA meal rate');
-  if(!t.lodging&&books(t,'hotel').length)miss.push('GSA lodging rate');
+  if(!t.lodging&&(books(t,'hotel').length||perDiemHotel(t)))miss.push('GSA lodging rate');
   for(const d of days)if(d.date<=now){
     if(d.work&&!noted(d))miss.push('Notes for '+short(d.date));
     if(d.work&&!d.svc)miss.push('Service hours for '+short(d.date));
@@ -383,7 +388,8 @@ function bookIt(t,k,p){
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
 const ownHotel=t=>gap(t.start,t.end)>0&&!needs(t).includes('hotel')&&!books(t,'hotel').length;
-const hotelBlock=t=>said(t,'hotel')?fold(t.id+'hotel',true,'Hotel',said(t,'hotel').note?'Confirmation not found':'Looking for the confirmation',lookup(t,'hotel'),'sec'):fold(t.id+'hotel',false,'Hotel',t.checks?.hotel?'Marked as done on the checklist':'You are booking this yourself',`<p>Claude can find hotels near the customer and book the one you choose.</p><button class="btn wide" data-findhotel>Find hotels for me</button><button class="chkb" data-booked="hotel">I booked it</button><div class="ends"><button class="txt" data-form="booking" data-kind="hotel">Add a booking yourself</button></div>`,(t.checks?.hotel?'ok ':'')+'sec');
+const perDiemRow=t=>{const n=perDiemNights(t);return n?`<label class="row dm"><span><b>Per diem hotel</b><small>${!t.hotelPerDiem?'Puts the GSA lodging rate on the report':!perDiemHotel(t)?'The hotel expense you added is on the report instead':t.lodging?`${usd(cents(t.lodging*n))} on the report: ${plural(n,'night')} at ${usd(t.lodging)}`:'Goes on the report once the GSA lodging rate is filled in'}</small></span><input type="checkbox" role="switch" class="sw" data-perdiem ${t.hotelPerDiem?'checked':''}></label>`:''};
+const hotelBlock=t=>said(t,'hotel')?fold(t.id+'hotel',true,'Hotel',said(t,'hotel').note?'Confirmation not found':'Looking for the confirmation',lookup(t,'hotel'),'sec'):fold(t.id+'hotel',false,'Hotel',t.hotelPerDiem?'Per diem, you are booking this yourself':t.checks?.hotel?'Marked as done on the checklist':'You are booking this yourself',`${perDiemRow(t)}<p>Claude can find hotels near the customer and book the one you choose.</p><button class="btn wide" data-findhotel>Find hotels for me</button><button class="chkb" data-booked="hotel">I booked it</button><div class="ends"><button class="txt" data-form="booking" data-kind="hotel">Add a booking yourself</button></div>`,(t.checks?.hotel?'ok ':'')+'sec');
 // "I booked it" saves trips.booked[kind] = {at}. Claude finds the confirmation email, adds the booking and clears this,
 // or leaves a note here when nothing matches.
 const said=(t,k)=>!books(t,k).length&&t.booked?.[k]||null;
@@ -406,6 +412,7 @@ function kindBlock(t,k,first){
     if(p)h+=k=='flight'?(u=>`<p>${u?'This opens Google Flights with your flights chosen. Tap Continue next to United and pay there. ':''}United does not allow Claude to book, so you book this one. Take regular Economy, not Basic, use the United Explorer card for the free checked bag, and pick window seats.</p>${u?`<a class="btn wide" href="${esc(u)}" target="_blank" rel="noopener">Book with United</a>`:''}<button class="chkb" data-booked="flight">I booked it</button><p class="m">Then Claude finds the confirmation in your email and fills in the booking.</p>`)(split?flightLink(t,pickOne(t,'flightOut'),pickOne(t,'flightBack')):'')
       :bookIt(t,k,p);
   }
+  if(k=='hotel'&&!bs.length)h=perDiemRow(t)+h;
   return fold(t.id+k,first,KINDS[k],sum,h+`<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>${!bs.length&&os.length?`<button class="txt" data-delall="${k}">Delete all options</button>`:''}</div>`,(bs.length||p?'ok ':'')+'sec');
 }
 const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),first=open.filter(k=>!said(t,k)).find(k=>opts(t,k).length&&!picked(t,k))||open.find(k=>!said(t,k)&&picked(t,k)&&!bookAsked(t,k)),all=ks.concat(!ks.includes('hotel')&&books(t,'hotel').length?['hotel']:[]);
@@ -419,7 +426,7 @@ function reportTab(t){
   if(rep?.kinesys)h+=`<div class="sec p" style="margin-top:14px"><h3>${rep.submitted?'Submitted':'Filed as a draft'} in Kinesys as ${esc(rep.kinesys)}</h3>${rep.submitted||t.completed?'':'<p style="margin-top:6px">Submit it in Kinesys, then mark this trip done.</p><button class="btn wide" data-complete>I submitted it</button>'}</div>`;
   else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
   h+=st('Expenses','<button class="txt" data-form="expense">Add expense</button>')+`<div class="sec">`+
-  (r.exp.length?r.exp.map(l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`).join(''):'<div class="row">Booked travel and per diem meals appear here on their own.</div>')+
+  (r.exp.length?r.exp.map(l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`).join(''):'<div class="row">Booked travel, per diem meals and per diem hotels appear here on their own.</div>')+
   `<div class="total"><span>Expense total</span><span>${usd(r.total)}</span></div></div>`+
   st('Hours')+`<div class="sec">${r.time.length?r.time.map(l=>`<div class="row"><span><b>${esc(l.desc)}</b><small>${esc(short(l.date))}, ${clock(l.from)} to ${clock(l.to)}</small></span><span class="amt">${l.hours} h</span></div>`).join(''):'<div class="row">No hours entered yet. Add them on the Days tab.</div>'}</div>${r.time.length?'<p class="m">Kinesys works out overtime and labor charges.</p>':''}`+
   st('Notes',r.notes?'<button class="txt" data-copy>Copy notes</button>':'')+`<div class="sec p"><p class="notes">${r.notes?esc(r.notes):'Notes from each day are put together here.'}</p></div>`;
@@ -522,6 +529,7 @@ document.addEventListener('click',e=>{const s=e.target.closest?.('summary'),d=s?
 document.addEventListener('input',e=>{const k=e.target.dataset?.draft;if(k)drafts[k]=e.target.value});
 document.addEventListener('focusout',()=>setTimeout(()=>{if(!typing())render()},150));
 document.addEventListener('change',async e=>{
+  if(cur&&'perdiem'in(e.target.dataset||{})){const on=e.target.checked;e.target.blur();try{await store.save('trips',cur.id,{hotelPerDiem:on});toast(on?'Per diem hotel is on the report':'Per diem hotel is off')}catch(x){last='';render();toast(fail(x))}return}
   const el=e.target,f=el.dataset?.field;if(!f||!cur)return;const id=cur.id;let v=el.value.trim();
   if(f=='mie'||f=='lodging'){v=v.replace(/[$,\s]/g,'');if(v&&!/^\d*\.?\d+$/.test(v)){toast('Enter the rate as a number.');el.focus();return}v=num(v)}
   try{await store.save('trips',id,{[f]:v});last='';toast('Saved')}catch(x){toast(fail(x));el.focus()}
