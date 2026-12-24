@@ -528,7 +528,12 @@ document.addEventListener('input',e=>{if(e.target.id=='csearch'){cquery=e.target
 let cur=null,armed='',last='',listY=0;
 const typing=()=>document.activeElement?.matches?.('#app input,#app textarea');
 const head=(extra='',title='Travel')=>`<header><button class="back" data-go="" aria-label="Back to trips">${icon('M15 5l-7 7 7 7')}</button><h1>${title}</h1>${extra}</header>`;
+// A screen that changes under a finger swallows the tap, so wait until it lifts.
+let down=false,due=false;
+addEventListener('pointerdown',()=>{down=true},true);
+for(const e of['pointerup','pointercancel'])addEventListener(e,()=>{down=false;if(due)setTimeout(render)},true);
 function render(){
+  if(down){due=true;return}due=false;
   const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
   if(typing()&&state=='ready')return;
   let h=gate();
