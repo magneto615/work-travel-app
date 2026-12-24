@@ -197,11 +197,11 @@ function next(t){
   if(rep?.kinesys)return s('Submit '+rep.kinesys+' in Kinesys','report',true);
   if(rep?.body)return s('Report approved, waiting to be filed','report');
   if(now>t.end)return s('Review the report','report',true);
-  const open=needs(t).filter(k=>!books(t,k).length),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1');
+  const need=needs(t).filter(k=>!books(t,k).length),look=need.filter(k=>said(t,k)),open=need.filter(k=>!said(t,k)),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1');
   if(now>=t.start){
     const d=tripDays(t).find(d=>d.date==now);
     if(d?.work&&!noted(d))return s("Add today's notes",'days',true);
-    if(!open.length)return s(`Day ${d?.n} of ${gap(t.start,t.end)+1}`,'trip');
+    if(!need.length)return s(`Day ${d?.n} of ${gap(t.start,t.end)+1}`,'trip');
   }
   const choose=open.filter(k=>opts(t,k).length&&!picked(t,k));
   if(choose.length)return s('Choose a '+names(choose),'bookings',true);
@@ -211,6 +211,7 @@ function next(t){
   if(mine.length)return s('Book your '+names(mine),'bookings',true);
   const wait=open.filter(k=>bookAsked(t,k));
   if(wait.length)return s('Sent to Claude: '+names(wait),'bookings');
+  if(look.length)return s(look.some(k=>said(t,k).note)?`No confirmation found for your ${names(look)}`:`Looking for your ${names(look)} confirmation`,'bookings',look.some(k=>said(t,k).note));
   if(open.length)return s('Waiting for Claude to find options','bookings');
   const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
 }
@@ -298,9 +299,9 @@ function claudeNotes(t){
 function checklist(t){
   const s=group(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
   const auto=(a,done,text,sub,tab)=>a.push({done:!!done,text,sub,tab}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
-  const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Sent to Claude':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
+  const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):said(t,k)?said(t,k).note?'Confirmation email not found':'Looking for the confirmation email':bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Sent to Claude':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
   for(const k of needs(t))auto(go,books(t,k).length,KINDS[k],how(k),'bookings');
-  if(nights&&!needs(t).includes('hotel')){if(books(t,'hotel').length)auto(go,1,'Hotel',how('hotel'),'bookings');else hand(go,'hotel','Hotel','You are booking this yourself')}
+  if(nights&&!needs(t).includes('hotel')){if(books(t,'hotel').length)auto(go,1,'Hotel',how('hotel'),'bookings');else hand(go,'hotel','Hotel',said(t,'hotel')?how('hotel'):'You are booking this yourself')}
   auto(go,t.so,'Sales order or project number',t.so||'Needed for the service report','trip');
   if(asks(t).length)auto(go,0,'Answer Claude',plural(asks(t).length,'question')+' above','trip');
   if(needs(t).includes('flight')||books(t,'flight').length)hand(go,'checkin','Check in for your flight','Opens 24 hours before it leaves');
@@ -380,10 +381,18 @@ function bookIt(t,k,p){
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
 const ownHotel=t=>gap(t.start,t.end)>0&&!needs(t).includes('hotel')&&!books(t,'hotel').length;
-const hotelBlock=t=>fold(t.id+'hotel',false,'Hotel',t.checks?.hotel?'Marked as done on the checklist':'You are booking this yourself',`<p>Claude can find hotels near the customer and book the one you choose.</p><button class="btn wide" data-findhotel>Find hotels for me</button><div class="ends"><button class="txt" data-form="booking" data-kind="hotel">Add a booking yourself</button></div>`,(t.checks?.hotel?'ok ':'')+'sec');
+const hotelBlock=t=>said(t,'hotel')?fold(t.id+'hotel',true,'Hotel',said(t,'hotel').note?'Confirmation not found':'Looking for the confirmation',lookup(t,'hotel'),'sec'):fold(t.id+'hotel',false,'Hotel',t.checks?.hotel?'Marked as done on the checklist':'You are booking this yourself',`<p>Claude can find hotels near the customer and book the one you choose.</p><button class="btn wide" data-findhotel>Find hotels for me</button><button class="chkb" data-booked="hotel">I booked it</button><div class="ends"><button class="txt" data-form="booking" data-kind="hotel">Add a booking yourself</button></div>`,(t.checks?.hotel?'ok ':'')+'sec');
+// "I booked it" saves trips.booked[kind] = {at}. Claude finds the confirmation email, adds the booking and clears this,
+// or leaves a note here when nothing matches.
+const said=(t,k)=>!books(t,k).length&&t.booked?.[k]||null;
+const soon=()=>{const c=data.settings.claude;return c?.askedAt&&c.askState&&c.askState!='not_set_up'?'now, usually within a few minutes':'at the next check, within the hour'};
+const lookup=(t,k)=>{const x=said(t,k);
+  return(x.note?`<p><b>No matching confirmation yet</b></p><p>${esc(x.note)}</p><button class="chkb" data-booked="${k}">Look again</button>`:`<p><b>Claude is looking for the confirmation email</b></p><p class="m">You said this was booked ${esc(at(x.at))}. Claude checks your email ${soon()}, and fills in the booking.</p>`)+
+    `<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">Enter it yourself</button><button class="txt" data-unbooked="${k}">Not booked yet</button></div>`};
 function kindBlock(t,k,first){
   const bs=books(t,k),os=opts(t,k),p=picked(t,k),split=k=='flight'&&os.some(o=>o.leg);let h='',sum;
   for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}${b.emailed?'. Confirmed by email':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
+  if(said(t,k))return fold(t.id+k,true,KINDS[k],said(t,k).note?'Confirmation not found':'Looking for the confirmation',lookup(t,k),'sec');
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
   else if(!os.length){
     const r=t.relook?.kinds?.includes(k)&&t.relook;sum=r?'New options coming':'No options yet';
@@ -393,12 +402,12 @@ function kindBlock(t,k,first){
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
     if(split)h=flightLegs(t);
     else h=(k=='car'?carPlan(t):'')+`<div class="olist">${os.map(o=>optRow(o,p?.id==o.id,esc(o.title),esc([o.detail,o.priceNote].filter(Boolean).join('. ')),usd(num(o.price)))).join('')}</div>`;
-    if(p)h+=k=='flight'?(u=>`<p>${u?'This opens Google Flights with your flights chosen. Tap Continue next to United and pay there. ':''}United does not allow Claude to book, so you book this one. Take regular Economy, not Basic, use the United Explorer card for the free checked bag, and pick window seats.</p>${u?`<a class="btn wide" href="${esc(u)}" target="_blank" rel="noopener">Book with United</a>`:''}<p class="m">Claude adds the booking here once the confirmation email arrives.</p><button class="chkb" data-form="booking" data-kind="flight">I booked it</button>`)(split?flightLink(t,pickOne(t,'flightOut'),pickOne(t,'flightBack')):'')
+    if(p)h+=k=='flight'?(u=>`<p>${u?'This opens Google Flights with your flights chosen. Tap Continue next to United and pay there. ':''}United does not allow Claude to book, so you book this one. Take regular Economy, not Basic, use the United Explorer card for the free checked bag, and pick window seats.</p>${u?`<a class="btn wide" href="${esc(u)}" target="_blank" rel="noopener">Book with United</a>`:''}<button class="chkb" data-booked="flight">I booked it</button><p class="m">Then Claude finds the confirmation in your email and fills in the booking.</p>`)(split?flightLink(t,pickOne(t,'flightOut'),pickOne(t,'flightBack')):'')
       :bookIt(t,k,p);
   }
   return fold(t.id+k,first,KINDS[k],sum,h+`<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>${!bs.length&&os.length?`<button class="txt" data-delall="${k}">Delete all options</button>`:''}</div>`,(bs.length||p?'ok ':'')+'sec');
 }
-const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),first=open.find(k=>opts(t,k).length&&!picked(t,k))||open.find(k=>picked(t,k)&&!bookAsked(t,k)),all=ks.concat(!ks.includes('hotel')&&books(t,'hotel').length?['hotel']:[]);
+const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),first=open.filter(k=>!said(t,k)).find(k=>opts(t,k).length&&!picked(t,k))||open.find(k=>!said(t,k)&&picked(t,k)&&!bookAsked(t,k)),all=ks.concat(!ks.includes('hotel')&&books(t,'hotel').length?['hotel']:[]);
   return all.length||ownHotel(t)?`<div class="folds">${all.map(k=>kindBlock(t,k,k==first)).join('')}${ownHotel(t)?hotelBlock(t):''}</div>`:'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>'};
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
   const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
@@ -649,6 +658,7 @@ document.addEventListener('click',async e=>{
     else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
     else if(d.ans||d.sendans){const id=d.ans||d.sendans,v=d.ans?data.notes[id].options[d.i]:$('#n-'+id).value.trim();if(!v){toast('Type an answer first.');return}
       document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
+    else if(d.booked||d.unbooked){const k=d.booked||d.unbooked;b.disabled=true;delete folds[cur.id+k];await store.save('trips',cur.id,{booked:{...cur.booked,[k]:d.booked?{at:new Date().toISOString()}:null}});toast(d.booked?'Claude will check your email':'Marked as not booked')}
     else if(d.book){b.disabled=true;await store.save('trips',cur.id,{byClaude:{...cur.byClaude,[d.book]:{opt:cur.picks[d.book],total:data.options[cur.picks[d.book]]?.price??null,at:new Date().toISOString()}},confirm:{...cur.confirm,[d.book]:null}});toast('Sent to Claude')}
     else if(d.stopbook){b.disabled=true;await store.save('trips',cur.id,{byClaude:{...cur.byClaude,[d.stopbook]:null},confirm:{...cur.confirm,[d.stopbook]:null}});toast('Stopped')}
     else if('findhotel'in d){b.disabled=true;delete folds[cur.id+'hotel'];await store.save('trips',cur.id,{needs:{...cur.needs,hotel:true},relook:{at:new Date().toISOString(),why:'asked',kinds:[...new Set([...(cur.relook?.kinds||[]),'hotel'])]}});toast('Claude will look up hotels')}
