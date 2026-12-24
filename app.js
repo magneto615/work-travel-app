@@ -206,11 +206,11 @@ function next(t){
   const choose=open.filter(k=>opts(t,k).length&&!picked(t,k));
   if(choose.length)return s('Choose a '+names(choose),'bookings',true);
   const ready=open.filter(k=>bookAsked(t,k)&&t.confirm?.[k]);
-  if(ready.length)return s(`Confirm your ${names(ready)} in the chat with Claude`,'bookings',true);
+  if(ready.length)return s(`Tap yes in the chat to book your ${names(ready)}`,'bookings',true);
   const mine=open.filter(k=>picked(t,k)&&!bookAsked(t,k));
   if(mine.length)return s('Book your '+names(mine),'bookings',true);
   const wait=open.filter(k=>bookAsked(t,k));
-  if(wait.length)return s('Claude is booking your '+names(wait),'bookings');
+  if(wait.length)return s('Sent to Claude: '+names(wait),'bookings');
   if(open.length)return s('Waiting for Claude to find options','bookings');
   const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
 }
@@ -298,7 +298,7 @@ function claudeNotes(t){
 function checklist(t){
   const s=group(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
   const auto=(a,done,text,sub,tab)=>a.push({done:!!done,text,sub,tab}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
-  const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Claude is booking this':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
+  const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Sent to Claude':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
   for(const k of needs(t))auto(go,books(t,k).length,KINDS[k],how(k),'bookings');
   if(nights&&!needs(t).includes('hotel')){if(books(t,'hotel').length)auto(go,1,'Hotel',how('hotel'),'bookings');else hand(go,'hotel','Hotel','You are booking this yourself')}
   auto(go,t.so,'Sales order or project number',t.so||'Needed for the service report','trip');
@@ -365,14 +365,17 @@ function carPlan(t){
   const c=t.carPlan;if(!c)return'';const w=s=>s?esc(dayOf(s)+', '+hm(s)):'Not set';
   return`<div class="plan">${c.place?`<p><b>${esc(c.place)}</b></p>`:''}<p><small>Pick up</small>${w(c.pick)}</p><p><small>Return</small>${w(c.drop)}</p>${c.note?`<p class="m">${esc(c.note)}</p>`:''}</div>`;
 }
-// Booking a picked car or hotel. The button saves trips.byClaude[kind] = {opt, at}; Claude then sets it up in Chrome on the
-// user's desktop and saves the final total in trips.confirm[kind]. The yes to pay is given to Claude in the chat, not here.
+// Booking a picked car or hotel. The button saves trips.byClaude[kind] = {opt, total, at}, a request with what was on
+// screen. Claude asks for the yes to pay in the chat right away, then books in Chrome on the user's desktop. trips.confirm[kind]
+// = {total, terms, at} shows that the question is waiting there.
 const bookAsked=(t,k)=>t.byClaude?.[k]&&t.byClaude[k].opt==t.picks?.[k]?t.byClaude[k]:null;
 function bookIt(t,k,p){
   const w=k=='car'?'car':'hotel',a=bookAsked(t,k),c=a&&t.confirm?.[k];
-  if(c)return`<div class="plan"><p><b>Ready to book${c.total!=null?', '+usd(num(c.total)):''}</b></p>${c.terms?`<p class="m">${esc(c.terms)}</p>`:''}</div><p>Claude has this ${w} ready to book. Say yes in your chat with Claude and it is booked.</p><button class="txt" data-stopbook="${k}">Stop this booking</button>`;
-  if(a)return`<p><b>Claude is booking this ${w}.</b> You get the final total to confirm in your chat with Claude. Nothing is paid before you say yes.</p><p class="m">Asked ${esc(at(a.at))}. Claude starts at the next check, within the hour.</p><button class="txt" data-stopbook="${k}">Stop this booking</button>`;
-  return`<p>Claude books this in Chrome on your desktop, signed in as you, and asks you to confirm the final total before paying.</p><button class="btn wide" data-book="${k}">Book this ${w}</button>`+
+  const stop=`<button class="txt" data-stopbook="${k}">Stop this booking</button>`;
+  if(c)return`<div class="plan"><p><b>Tap yes in the chat to pay${c.total!=null?' '+usd(num(c.total)):''}</b></p>${c.terms?`<p class="m">${esc(c.terms)}</p>`:''}</div>${stop}`;
+  if(a)return`<p><b>Sent to Claude, ${esc(at(a.at))}</b></p>${stop}`;
+  const terms=[p.priceNote,p.terms].filter(Boolean).join('. ');
+  return`<div class="total"><span>Total${terms?`<small>${esc(terms)}</small>`:''}</span><span>${p.price!=null?usd(num(p.price)):'Not known'}</span></div><button class="btn wide" data-book="${k}">Send this ${w} to Claude to book</button>`+
     (t.relook?.kinds?.includes(k)?'<p class="m">New prices are coming at the next check, within the hour.</p>':`<button class="txt" data-relook="${k}">Get new prices</button>`);
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
@@ -646,7 +649,7 @@ document.addEventListener('click',async e=>{
     else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
     else if(d.ans||d.sendans){const id=d.ans||d.sendans,v=d.ans?data.notes[id].options[d.i]:$('#n-'+id).value.trim();if(!v){toast('Type an answer first.');return}
       document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
-    else if(d.book){b.disabled=true;await store.save('trips',cur.id,{byClaude:{...cur.byClaude,[d.book]:{opt:cur.picks[d.book],at:new Date().toISOString()}},confirm:{...cur.confirm,[d.book]:null}});toast('Claude will ask before paying')}
+    else if(d.book){b.disabled=true;await store.save('trips',cur.id,{byClaude:{...cur.byClaude,[d.book]:{opt:cur.picks[d.book],total:data.options[cur.picks[d.book]]?.price??null,at:new Date().toISOString()}},confirm:{...cur.confirm,[d.book]:null}});toast('Sent to Claude')}
     else if(d.stopbook){b.disabled=true;await store.save('trips',cur.id,{byClaude:{...cur.byClaude,[d.stopbook]:null},confirm:{...cur.confirm,[d.stopbook]:null}});toast('Stopped')}
     else if('findhotel'in d){b.disabled=true;delete folds[cur.id+'hotel'];await store.save('trips',cur.id,{needs:{...cur.needs,hotel:true},relook:{at:new Date().toISOString(),why:'asked',kinds:[...new Set([...(cur.relook?.kinds||[]),'hotel'])]}});toast('Claude will look up hotels')}
     else if(d.ck){b.disabled=true;await store.save('trips',cur.id,{checks:{...cur.checks,[d.ck]:!cur.checks?.[d.ck]}})}
