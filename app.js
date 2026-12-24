@@ -107,13 +107,19 @@ const DAYK={travel:'Travel',service:'On site',both:'Travel and on site',off:'Per
 const needs=t=>Object.keys(KINDS).filter(k=>t.needs?.[k]!==false);
 const books=(t,k)=>list('bookings',t.id).filter(b=>!k||b.kind===k).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
 const opts=(t,k)=>list('options',t.id).filter(o=>o.kind===k).sort((a,b)=>(a.order??99)-(b.order??99));
-const picked=(t,k)=>{const o=data.options[t.picks?.[k]];return o&&o.tripId===t.id?o:null};
+const pickOne=(t,k)=>{const o=data.options[t.picks?.[k]];return o&&o.tripId===t.id?o:null};
+// Two picked legs count as the flight, shaped like one round trip option.
+const picked=(t,k)=>{
+  const a=k=='flight'&&pickOne(t,'flightOut'),b=k=='flight'&&pickOne(t,'flightBack');if(!a||!b)return pickOne(t,k);
+  const f=t.fares?.[a.id+'|'+b.id],leg=o=>`${dayOf(o.depart)}: ${o.title}, ${legText(o)}`;
+  return{id:a.id+'|'+b.id,title:a.title+' and '+b.title,detail:leg(a)+'. '+leg(b)+'.',price:f?.price??null,est:!!f?.est,arrive:a.arrive,leave:b.depart};
+};
 // Days on site. What the user entered always wins; blanks are worked out from the flight times, or from the
 // trip dates until a flight is known. Landing by noon, or flying home at 3 PM or later, counts as a work day.
 function siteDays(t){
   const n=gap(t.start,t.end),g=[n>1?addDays(t.start,1):t.start,n>1?addDays(t.end,-1):t.end];
   if(t.siteFrom&&t.siteTo)return{from:t.siteFrom,to:t.siteTo,assumed:''};
-  const b=books(t,'flight'),src=b.some(x=>x.arrive||x.leave)?b:[picked(t,'flight')||{}],ok=x=>/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(x||'')&&x.slice(0,10)>=t.start&&x.slice(0,10)<=t.end;
+  const b=books(t,'flight'),src=b.some(x=>x.arrive||x.leave)?b:[picked(t,'flight')||{arrive:pickOne(t,'flightOut')?.arrive,leave:pickOne(t,'flightBack')?.depart}],ok=x=>/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(x||'')&&x.slice(0,10)>=t.start&&x.slice(0,10)<=t.end;
   const arr=src.map(x=>x.arrive).filter(ok).sort()[0],lv=src.map(x=>x.leave).filter(ok).sort().at(-1);
   let from=t.siteFrom||(arr?addDays(arr.slice(0,10),arr.slice(11,16)<='12:00'?0:1):g[0]),to=t.siteTo||(lv?addDays(lv.slice(0,10),lv.slice(11,16)>='15:00'?0:-1):g[1]),by=arr&&!t.siteFrom||lv&&!t.siteTo?'flight times':'trip dates';
   if(from>to){if(t.siteFrom)to=from;else if(t.siteTo)from=to;else{[from,to]=g;by='trip dates'}}
@@ -293,18 +299,47 @@ function tripTab(t){
   st('Notes for Claude')+`<div class="sec"><textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea></div>`+
   (s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
 }
-function kindBlock(t,k){
-  const bs=books(t,k),os=opts(t,k),p=picked(t,k);let h=st(KINDS[k],`<button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another':'Add a booking'}</button>`);
-  for(const b of bs)h+=`<div class="sec p"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
-  if(bs.length)return h;
-  if(!os.length)return h+`<div class="sec p"><p>No options yet.</p><p class="m">${esc(claudeLine())}</p></div>`;
-  for(const o of os){const on=p?.id==o.id,u=https(o.url);
-    h+=`<div class="sec p ${on?'on':''}"><div class="head"><h3>${esc(o.title)}</h3><span class="amt">${usd(num(o.price))}</span></div><p>${esc(o.detail)}</p>${o.priceNote?`<p class="m">${esc(o.priceNote)}</p>`:''}<div class="acts"><button class="btn ${on?'b2':''}" data-pick="${esc(o.id)}" aria-pressed="${on}">${on?'Chosen. Tap to undo':'Choose'}</button>${u?`<a href="${esc(u)}" target="_blank" rel="noopener">${k=='flight'&&on?'Book on United':'View'}</a>`:''}</div></div>`}
-  if(p)h+=k=='flight'?`<div class="sec p"><p>United does not allow Claude to book, so you book this one. Use the United Explorer card for the free checked bag and pick a window seat.</p><button class="btn wide" data-form="booking" data-kind="flight">I booked it</button></div>`
-    :`<div class="sec p"><p>Claude books this on your desktop and shows you the final total before paying.</p><p class="m">${esc(claudeLine())}</p></div>`;
-  return h;
+// Flights come as single legs: leg 'out' or 'back', each picked on its own. A round trip total can depend on the
+// pair, so totals sit on the trip as fares['<out id>|<back id>'] = {price, est}. Older round trip options still work.
+const legs=(t,leg)=>opts(t,'flight').filter(o=>o.leg==leg).sort((a,b)=>(a.depart||'').localeCompare(b.depart||''));
+const fare=(t,a,b)=>a&&b&&t.fares?.[a.id+'|'+b.id]||null;
+const hm=s=>clock((s||'').slice(11,16)),dayOf=s=>short((s||'').slice(0,10));
+const usd0=n=>usd(n).replace('.00','');
+const legText=o=>`${hm(o.depart)} – ${hm(o.arrive)}${(o.arrive||'').slice(0,10)>(o.depart||'').slice(0,10)?', next day':''}`;
+// Which sections are open. Until one is tapped, the first choice still to make is open and the rest are closed.
+const folds={};
+const fold=(key,open,title,sum,body,cls='')=>`<details class="fold ${cls}" data-fold="${esc(key)}" ${folds[key]??open?'open':''}><summary><span><b>${title}</b>${sum?`<small>${sum}</small>`:''}</span>${icon('M6 9l6 6 6-6')}</summary><div>${body}</div></details>`;
+const optRow=(o,on,main,sub,price)=>{const u=https(o.url);return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}</div>`};
+function flightLegs(t){
+  const out=pickOne(t,'flightOut'),back=pickOne(t,'flightBack'),f=fare(t,out,back),est=x=>x?usd0(num(x.price))+(x.est?' est.':''):'';
+  const low=o=>{const a=legs(t,'back').map(b=>fare(t,o,b)).filter(x=>x?.price!=null).sort((x,y)=>x.price-y.price)[0];return a?'from '+usd0(num(a.price)):''};
+  const list=(leg,p,other)=>`<div class="olist">${legs(t,leg).map(o=>optRow(o,p?.id==o.id,esc(legText(o)),esc([o.title,o.detail].filter(Boolean).join(', ')),leg=='out'?(back?est(fare(t,o,back)):low(o)):other?est(fare(t,other,o)):'')).join('')||'<p class="m">No flights yet.</p>'}</div>`;
+  const part=(leg,name,p,other)=>{const any=p||legs(t,leg)[0];return fold(t.id+leg,!p&&(leg=='out'||!!other),name+(any?`, ${esc(dayOf(any.depart))}`:''),p?esc(legText(p)+', '+p.title):'Choose one',list(leg,p,other),'sub')};
+  const link=https((back||out||legs(t,'out')[0])?.url);
+  return part('out','Departing',out,back)+part('back','Returning',back,out)+
+    (out&&back?`<div class="total"><span>Round trip total${f?.est?'<small>Estimate. Check it on United before you book</small>':f?'':'<small>Not checked for this pair yet</small>'}</span><span>${f?usd(num(f.price)):'See United'}</span></div>`:'')+
+    (t.fareNote||link?`<p class="m">${esc(t.fareNote||'')} ${link?`<a class="txt" href="${esc(link)}" target="_blank" rel="noopener">See on United</a>`:''}</p>`:'');
 }
-const bookingsTab=t=>needs(t).map(k=>kindBlock(t,k)).join('')||'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>';
+function carPlan(t){
+  const c=t.carPlan;if(!c)return'';const w=s=>s?esc(dayOf(s)+', '+hm(s)):'Not set';
+  return`<div class="plan">${c.place?`<p><b>${esc(c.place)}</b></p>`:''}<p><small>Pick up</small>${w(c.pick)}</p><p><small>Return</small>${w(c.drop)}</p>${c.note?`<p class="m">${esc(c.note)}</p>`:''}</div>`;
+}
+function kindBlock(t,k,first){
+  const bs=books(t,k),os=opts(t,k),p=picked(t,k),split=k=='flight'&&os.some(o=>o.leg);let h='',sum;
+  for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
+  if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
+  else if(!os.length){sum='No options yet';h=`<p class="m">${esc(claudeLine())}</p>`}
+  else{
+    const half=split&&!p&&(pickOne(t,'flightOut')||pickOne(t,'flightBack'));
+    sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
+    if(split)h=flightLegs(t);
+    else h=(k=='car'?carPlan(t):'')+`<div class="olist">${os.map(o=>optRow(o,p?.id==o.id,esc(o.title),esc([o.detail,o.priceNote].filter(Boolean).join('. ')),usd(num(o.price)))).join('')}</div>`;
+    if(p)h+=k=='flight'?`<p>United does not allow Claude to book, so you book this one. Use the United Explorer card for the free checked bag and pick window seats.</p><button class="btn wide" data-form="booking" data-kind="flight">I booked it</button>`
+      :`<p>Claude books this on your desktop and shows you the final total before paying.</p>`;
+  }
+  return fold(t.id+k,first,KINDS[k],sum,h+`<button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>`,(bs.length||p?'ok ':'')+'sec');
+}
+const bookingsTab=t=>{const ks=needs(t),first=ks.find(k=>!books(t,k).length&&opts(t,k).length&&!picked(t,k));return ks.length?`<div class="folds">${ks.map(k=>kindBlock(t,k,k==first)).join('')}</div>`:'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>'};
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
   const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
   return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late?'warn':''}">${noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
@@ -413,6 +448,7 @@ function render(){
   if(h!==last){$('#app').innerHTML=last=h}
 }
 document.addEventListener('input',e=>{if(e.target.id=='search'){query=e.target.value;$('#items').innerHTML=items();last=''}});
+document.addEventListener('click',e=>{const s=e.target.closest?.('summary'),d=s?.parentElement;if(d?.dataset.fold)folds[d.dataset.fold]=!d.open});
 document.addEventListener('input',e=>{const k=e.target.dataset?.draft;if(k)drafts[k]=e.target.value});
 document.addEventListener('focusout',()=>setTimeout(()=>{if(!typing())render()},150));
 document.addEventListener('change',async e=>{
@@ -436,7 +472,7 @@ const F={
   check:v=>v.end<v.start?'The return date is before the leave date.':gap(v.start,v.end)>60?'Trips can be up to 60 days.':v.siteFrom&&(v.siteFrom<v.start||v.siteFrom>v.end)||v.siteTo&&(v.siteTo<v.start||v.siteTo>v.end)?'The on site days are outside the trip dates.':v.siteFrom&&!v.siteTo?'Choose the last day on site too.':v.siteFrom&&v.siteTo&&v.siteTo<v.siteFrom?'The last day on site is before the first.':'',
   out:({needFlight,needHotel,needCar,...v},x)=>({...v,companyId:firm(v.customer)?.id||'',from:v.from.toUpperCase(),to:v.to.toUpperCase(),needs:{flight:needFlight,hotel:needHotel,car:needCar},...(x.id?{}:{picks:{},createdAt:new Date().toISOString()})})},
  booking:{title:x=>(x.id?'Edit ':'Add ')+KINDS[x.kind].toLowerCase()+' booking',col:'bookings',
-  init:x=>{if(x.id)return x;const o=picked(cur,x.kind),n=gap(cur.start,cur.end);return{title:o?.title||'',detail:o?.detail||'',total:num(o?.price),date:cur.start,vendor:{flight:'United Airlines',hotel:'Capital One Travel',car:'Hertz'}[x.kind],nights:n||1,arrive:o?.arrive||'',leave:o?.leave||'',...x}},
+  init:x=>{if(x.id)return x;const o=picked(cur,x.kind),n=gap(cur.start,cur.end);return{title:o?.title||'',detail:o?.detail||'',total:num(o?.est?null:o?.price),dropoff:x.kind=='car'?cur.carPlan?.drop||'':'',date:cur.start,vendor:{flight:'United Airlines',hotel:'Capital One Travel',car:'Hertz'}[x.kind],nights:n||1,arrive:o?.arrive||'',leave:o?.leave||'',...x}},
   fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['dropoff','Car goes back (local time)','datetime-local',{only:'car'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
  expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
   fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
@@ -554,7 +590,7 @@ document.addEventListener('click',async e=>{
       document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
     else if(d.reans){b.disabled=true;await store.save('notes',d.reans,{answer:''})}
     else if(d.seen){b.disabled=true;await store.save('notes',d.seen,{seen:true})}
-    else if(d.pick){const o=data.options[d.pick];b.disabled=true;await store.save('trips',cur.id,{picks:{...cur.picks,[o.kind]:cur.picks?.[o.kind]==o.id?null:o.id}})}
+    else if(d.pick){const o=data.options[d.pick],k=o.leg?o.leg=='out'?'flightOut':'flightBack':o.kind,on=cur.picks?.[k]!=o.id;b.disabled=true;if(o.leg)delete folds[cur.id+o.leg];else if(on)delete folds[cur.id+o.kind];await store.save('trips',cur.id,{picks:{...cur.picks,[k]:on?o.id:null}})}
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
     else if('out'in d){b.disabled=true;await deviceOff().catch(()=>{});signOut()}
     else if('check'in d){b.disabled=true;await store.checkNow();setTimeout(()=>store.load(),4000)}
