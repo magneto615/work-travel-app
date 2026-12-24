@@ -60,7 +60,7 @@ async function check(answer = false) {
       const r = await fetch(url, {
         method: "POST", signal: AbortSignal.timeout(15000),
         headers: { Authorization: "Bearer " + token, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
-        body: JSON.stringify({ text: (answer ? "A question was answered in the phone app." : "Check now was tapped in the phone app.") + " Run the same check." }),
+        body: JSON.stringify({ text: (answer ? "A trip was marked as booked in the phone app." : "Check now was tapped in the phone app.") + " Run the same check." }),
       });
       status = r.status;
       state = r.ok ? "started" : r.status === 429 ? "busy" : "failed";

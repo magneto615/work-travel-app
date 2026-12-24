@@ -5,7 +5,7 @@ const API='https://bhdzzohjzexevzphoerx.supabase.co',KEY='sb_publishable__IiOfN_
 let pushKey='',device='';
 const COLS=['trips','options','bookings','days','expenses','reports','settings','notes'];
 const data=Object.fromEntries(COLS.map(c=>[c,{}]));
-let state='loading',problem='',writes=0,loading=false,signup=false;
+let state='loading',problem='',writes=0,loading=false;
 const mem=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));v===null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{return null}};
 let session=mem('wt-session'),renewing=null;
 async function http(path,body,token){
@@ -46,13 +46,14 @@ const store={
   deviceOff:e=>rpc('app_device_off',{p_endpoint:e}),
   testNotice:()=>rpc('app_test_notice'),
   contacts:after=>rpc('app_contacts',{p_after:after}),
+  // The last copy of the trips stays on this phone, so the app opens at once and works without a signal. Signing out removes it.
+  open(){const c=mem('wt:docs');if(!c?.docs)return;fillIn(c);state='ready';firstTab()},
   async load(){
     if(loading)return;loading=true;const w=writes;
     try{
       const r=await rpc('app_load');pushKey=r.pushKey||'';
       if(w!=writes&&state=='ready')return;
-      for(const c of COLS)data[c]={};
-      for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id};
+      fillIn(r);mem('wt:docs',r.allowed?{docs:r.docs,pushKey,at:Date.now()}:null);
       if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';
     }catch(e){
       if(e?.code=='signed_out')state='signin';
@@ -65,13 +66,11 @@ const explain=e=>({
   offline:'The database could not be reached. Check your connection. Supabase also pauses a free database after about a week without use, and Claude can turn it back on.',
   invalid_credentials:'That email and password do not match.',
   email_not_confirmed:'Open the confirmation email first, then sign in.',
-  weak_password:'Use a longer password, at least 10 characters.',
-  signup_disabled:'New accounts are turned off.',
-  user_already_exists:'That email already has an account. Sign in instead.',
   over_email_send_rate_limit:'Too many emails were sent. Wait an hour and try again.',
   over_request_rate_limit:'Too many tries. Wait a few minutes.',
   email_address_invalid:'Check the email address.',validation_failed:'Check the email address and password.'
 }[e?.code]||'The database did not answer. Try again in a moment.');
+const fillIn=r=>{pushKey=r.pushKey||'';for(const c of COLS)data[c]={};for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id}};
 const list=(c,trip)=>Object.values(data[c]).filter(x=>x.tripId===trip);
 
 /* ---------- Helpers ---------- */
@@ -80,7 +79,7 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const https=u=>/^https:\/\//.test(u||'')?u:'';
 const num=v=>v===''||v==null||isNaN(v)?null:Number(v);
 const cents=n=>Math.round(n*100)/100;
-const usd=n=>n==null?'No price':n.toLocaleString('en-US',{style:'currency',currency:'USD'});
+const usd=n=>num(n)==null?'No price':num(n).toLocaleString('en-US',{style:'currency',currency:'USD'});
 const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
 const today=()=>iso(new Date());
 const day=s=>{const[y,m,d]=(s||'').split('-').map(Number);return new Date(y,m-1,d)};
@@ -95,7 +94,7 @@ const plural=(n,w)=>n+' '+w+(n==1?'':'s');
 const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)};
 const fail=e=>'This may not have saved. '+(explain(e));
 
-const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>${signup?'Create your account':'Sign in'}</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password${signup?'<small>At least 10 characters</small>':''}<input id="a-pass" type="password" autocomplete="${signup?'new-password':'current-password'}" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">${signup?'Create account':'Sign in'}</button><button type="button" class="txt" data-mode>${signup?'I already have an account':'Create an account'}</button></form>`
+const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>Sign in</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password<input id="a-pass" type="password" autocomplete="current-password" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">Sign in</button></form>`
   :state=='waiting'?'<p style="padding:24px 0">You are signed in, but this account has no access yet. Tell Claude in your project that you have signed in, then try again.</p><button class="btn" data-retry>Try again</button> <button class="txt" data-out>Sign out</button>'
   :`<p style="padding:24px 0">${esc(state=='loading'?'Loading your trips…':problem)}</p>${state=='blocked'?'<button class="btn" data-retry>Try again</button>':''}`)+'</div>';
 
@@ -156,13 +155,14 @@ function report(t){
       exp.push({date:d.date,code:'T5',desc:`Day ${d.n} - Meals and Incidentals`,vendor:'Per Diem',amount:cents(t.mie*(full?1:.75)),perDiem:true,note:full?'Full GSA rate':'75% of GSA rate',day:d.date});}
   }
   for(const b of books(t)){
-    const l={date:b.date||t.start,code:KCODE[b.kind],desc:b.title||KINDS[b.kind],vendor:b.vendor||'',amount:b.total,receipt:!!b.receipt,edit:['booking',b.id],note:b.conf?'Confirmation '+b.conf:''};
+    const l={date:b.date||t.start,code:KCODE[b.kind],desc:b.title||KINDS[b.kind],vendor:b.vendor||'',amount:num(b.total),receipt:!!b.receipt,edit:['booking',b.id],note:b.conf?'Confirmation '+b.conf:''};
+    if(b.kind=='hotel'&&t.lodging&&!num(b.nights))miss.push('Number of nights for '+l.desc);
     if(b.kind=='hotel'&&t.lodging&&b.nights){const g=cents(t.lodging*b.nights);
-      if(b.total!=null&&g>b.total){l.amount=g;l.desc=`GSA lodging rate, ${plural(b.nights,'night')}`;l.note=`Higher than the hotel bill of ${usd(b.total)}`}}
+      if(l.amount!=null&&g>l.amount){l.amount=g;l.desc=`GSA lodging rate, ${plural(b.nights,'night')}`;l.note=`Higher than the hotel bill of ${usd(b.total)}`}}
     exp.push(l);
   }
   if(perDiemHotel(t)&&t.lodging){const n=perDiemNights(t);exp.push({date:t.start,code:'T4',desc:`GSA lodging rate, ${plural(n,'night')}`,vendor:'Per Diem',amount:cents(t.lodging*n),perDiem:true,edit:['trip',t.id],note:hotelSpend(t)?`Higher than the hotel bill of ${usd(hotelSpend(t))}`:`${usd(t.lodging)} a night`})}
-  for(const e of list('expenses',t.id))if(!(e.code=='T4'&&t.lodging&&perDiemHotel(t)))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:e.amount,receipt:!!e.receipt,edit:['expense',e.id],note:''});
+  for(const e of list('expenses',t.id))if(!(e.code=='T4'&&t.lodging&&perDiemHotel(t)))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:num(e.amount),receipt:!!e.receipt,edit:['expense',e.id],note:''});
   exp.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.code.localeCompare(b.code));
   if(!t.so)miss.push('Sales order or project number');
   if(!t.mie)miss.push('GSA meal rate');
@@ -222,8 +222,9 @@ function next(t){
   if(open.length)return s('Waiting for Claude to find options','bookings');
   const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
 }
-// A tap starts Claude right away once Check now is connected; until then the hourly check picks it up.
-const soon=()=>{const c=data.settings.claude;return c?.askedAt&&c.askState&&c.askState!='not_set_up'?'right away, usually within a few minutes':'at the next check, within the hour'};
+// A tap can start an email check right away. Everything that needs a trip's chat waits for the hourly check.
+const later='at the next check, within the hour';
+const soon=()=>{const c=data.settings.claude;return c?.askedAt&&c.askState&&c.askState!='not_set_up'?'right away, usually within a few minutes':later};
 const claudeLine=()=>{const s=data.settings.claude;
   return s?.auto?`Claude checks this app on a schedule${s.lastCheck?'. Last check: '+new Date(s.lastCheck).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''}.`:'Automatic checking is not on yet. Tell Claude in your project and it will pick this up.'};
 
@@ -233,7 +234,7 @@ const checking=()=>{const c=data.settings.claude,a=c?.askedAt?Date.parse(c.asked
 const askProblem=()=>{const c=data.settings.claude;if(!c?.askedAt||Date.parse(c.askedAt)<=Date.parse(c.lastCheck||0))return'';
   return{not_set_up:'Check now is not connected yet.',busy:'Claude was asked too many times this hour.',failed:'Claude could not be reached.'}[c.askState]||(checking()?'':'Claude did not finish that check.')};
 const checkBtn=()=>`<button class="chkb" data-check ${checking()?'disabled':''}>${checking()?'Checking…':'Check now'}</button>`;
-const checkText=()=>{const c=data.settings.claude,p=askProblem();return checking()?'Claude is checking now. This page updates by itself.':(p?p+' The hourly check will pick it up. ':'')+(c?.lastCheck?'Last checked '+at(c.lastCheck):'')};
+const checkText=()=>{const c=data.settings.claude,p=askProblem();return checking()?'Claude is checking your email for bookings. This page updates by itself.':(p?p+' The hourly check will pick it up. ':'')+(c?.lastCheck?'Last checked '+at(c.lastCheck):'')};
 const checkBar=()=>`<div class="chkbar"><span>${esc(checkText())}</span></div>`;
 
 /* ---------- Settings and notifications ---------- */
@@ -292,16 +293,16 @@ const inp=(t,f,l,ph,more='')=>`<div class="row"><label for="i-${f}">${l}</label>
 // Questions, suggestions and notes Claude leaves on a trip. Questions count as the user's turn until answered.
 const drafts={};
 const asks=t=>list('notes',t.id).filter(n=>n.kind=='question'&&!n.answer&&!n.closed);
-function claudeNotes(t){
+function claudeNotes(t,past){
   const all=list('notes',t.id).sort((a,b)=>(a.kind=='note')-(b.kind=='note')||(a.createdAt||'').localeCompare(b.createdAt||'')),old=n=>n.closed||n.seen||n.answer&&n.handled;
   if(!all.length)return'';
   const one=n=>{const id=esc(n.id),o=Array.isArray(n.options)?n.options.slice(0,6):[],asks=n.kind!='note';
     return`<div class="sec p note ${asks&&!n.answer&&!old(n)?'ask':''}"><small class="kind">${{question:'Question',suggestion:'Suggestion'}[n.kind]||'Note'}</small>${n.title?`<h4>${esc(n.title)}</h4>`:''}${n.text?`<p class="notes">${esc(n.text)}</p>`:''}${
-      n.answer?`<p><b>You answered:</b> ${esc(n.answer)}</p>${n.handled?'':`<p class="m">Claude picks this up ${soon()}. <button class="txt" data-reans="${id}">Change</button></p>`}`
+      n.answer?`<p><b>You answered:</b> ${esc(n.answer)}</p>${n.handled?'':`<p class="m">Claude picks this up ${later}. <button class="txt" data-reans="${id}">Change</button></p>`}`
       :old(n)?'':asks?`<div class="opts">${o.map((x,i)=>`<button data-ans="${id}" data-i="${i}">${esc(x)}</button>`).join('')}</div><div class="own"><textarea id="n-${id}" data-draft="${id}" rows="1" aria-label="Your own answer" placeholder="${o.length?'Or type your own answer':'Type your answer'}">${esc(drafts[n.id]||'')}</textarea><button class="chkb" data-sendans="${id}">Send</button></div>${n.kind=='suggestion'?`<button class="txt" data-seen="${id}">Dismiss</button>`:''}`
       :`<button class="txt" data-seen="${id}">Got it</button>`}</div>`};
   const now=all.filter(n=>!old(n)),was=all.filter(old);
-  return st('From Claude')+now.map(one).join('')+(was.length?`<details class="was"><summary>Earlier (${was.length})</summary>${was.map(one).join('')}</details>`:'');
+  return past?was.length?`<details class="was"><summary>Earlier from Claude (${was.length})</summary>${was.map(one).join('')}</details>`:'':now.length?st('From Claude')+now.map(one).join(''):'';
 }
 // The checklist ticks itself from what is in the app. Only the rows without a link are ticked by hand (trips.checks),
 // and the user's own rows are in trips.todos.
@@ -335,7 +336,7 @@ function tripTab(t){
   st('Dates',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="sec">${line('Leave',esc(short(t.start)))}${line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))}${line('Return',esc(short(t.end)))}</div>`+
   st('GSA rates')+`<div class="sec">${inp(t,'mie','Meals per day','Add rate','inputmode="decimal"')}${inp(t,'lodging','Lodging per night','Add rate','inputmode="decimal"')}</div>`+
   st('Notes for Claude')+`<div class="sec"><textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea></div>`+
-  (s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
+  claudeNotes(t,true)+(s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
 }
 // Flights come as single legs: leg 'out' or 'back', each picked on its own. A round trip total can depend on the
 // pair, so totals sit on the trip as fares['<out id>|<back id>'] = {price, est}. Older round trip options still work.
@@ -383,10 +384,10 @@ function bookIt(t,k,p){
   const w=k=='car'?'car':'hotel',a=bookAsked(t,k),c=a&&t.confirm?.[k];
   const stop=`<button class="txt" data-stopbook="${k}">Stop this booking</button>`;
   if(c)return`<div class="plan"><p><b>Tap yes in the chat to pay${c.total!=null?' '+usd(num(c.total)):''}</b></p>${c.terms?`<p class="m">${esc(c.terms)}</p>`:''}</div>${stop}`;
-  if(a)return`<p><b>Sent to Claude, ${esc(at(a.at))}</b></p><p class="m">Claude picks this up ${soon()}.</p>${stop}`;
+  if(a)return`<p><b>Sent to Claude, ${esc(at(a.at))}</b></p><p class="m">Claude picks this up ${later}.</p>${stop}`;
   const terms=[p.priceNote,p.terms].filter(Boolean).join('. ');
   return`<div class="total"><span>Total${terms?`<small>${esc(terms)}</small>`:''}</span><span>${p.price!=null?usd(num(p.price)):'Not known'}</span></div><button class="btn wide" data-book="${k}">Send this ${w} to Claude to book</button>`+
-    (t.relook?.kinds?.includes(k)?`<p class="m">Claude gets new prices ${soon()}.</p>`:`<button class="txt" data-relook="${k}">Get new prices</button>`);
+    (t.relook?.kinds?.includes(k)?`<p class="m">Claude gets new prices ${later}.</p>`:`<button class="txt" data-relook="${k}">Get new prices</button>`);
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
 const ownHotel=t=>gap(t.start,t.end)>0&&!needs(t).includes('hotel')&&!books(t,'hotel').length;
@@ -405,7 +406,7 @@ function kindBlock(t,k,first){
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
   else if(!os.length){
     const r=t.relook?.kinds?.includes(k)&&t.relook;sum=r?'New options coming':'No options yet';
-    h=`<p>${r?(r.why=='dates'?'The trip dates changed, so the old options were cleared. ':'')+`Claude looks up new ones ${soon()}.`:esc(claudeLine())}</p>${r?'':`<button class="chkb" data-relook="${k}">Look up options</button>`}`}
+    h=`<p>${r?(r.why=='dates'?'The trip dates changed, so the old options were cleared. ':'')+`Claude looks up new ones ${later}.`:esc(claudeLine())}</p>${r?'':`<button class="chkb" data-relook="${k}">Look up options</button>`}`}
   else{
     const half=split&&!p&&(pickOne(t,'flightOut')||pickOne(t,'flightBack'));
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
@@ -446,10 +447,11 @@ function tripView(t,dt){
 /* ---------- Contacts, laid out like the Kinesys phone app: companies with their people inside ---------- */
 let people=null,cstate='',cquery='',climit=60;const opened=new Set();
 async function loadContacts(){
-  if(cstate=='loading')return;cstate='loading';render();
+  if(cstate=='loading')return;cstate='loading';const kept=!people&&mem('wt:contacts');if(kept)merge(kept);last='';render();
   try{const all=[];let after='',rows;
     do{rows=await store.contacts(after);all.push(...rows);after=rows.at(-1)?.id}while(rows.length==300);
-    merge(all.map(r=>({...r.data,id:r.id})));cstate='';
+    const got=all.map(r=>({...r.data,id:r.id}));merge(got);cstate='';mem('wt:contacts',got);
+    const el=document.activeElement;if(form&&el?.dataset.sug)suggest(el);
   }catch(e){cstate=explain(e)}
   last='';render();
 }
@@ -521,7 +523,7 @@ function render(){
   const page=location.hash=='#contacts',refresh=`${page||location.hash=='#settings'?'':checkBtn()}<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>`;
   if(!h&&page){if(!people&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
   if(!h&&location.hash=='#settings')h=head(refresh,'Settings')+settingsView()+dock();
-  if(!h)h=head(refresh)+(problem?`<p class="m warn" style="padding:8px 16px">${esc('Showing what was loaded earlier. '+problem)}</p>`:'')+
+  if(!h)h=head(refresh)+(problem?`<p class="m warn" style="padding:8px 16px">${esc((problem==explain({code:'offline'})?'No connection.':problem)+` Showing your trips as of ${at(mem('wt:docs')?.at||Date.now())}.`)}</p>`:'')+
     `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
   document.body.classList.toggle('open',!!cur&&state=='ready');
   if(h!==last){$('#app').innerHTML=last=h}
@@ -557,7 +559,7 @@ const F={
  expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
   fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
  day:{title:x=>short(x.date),col:'days',init:x=>({...x,kind:tripDays(cur).find(d=>d.date==x.date)?.kind}),
-  fields:[['kind','Type of day','select',{of:DAYK}],['outFrom','Travel to customer, start','time',{half:1}],['outTo','End','time',{half:1}],['svcFrom','Service, start','time',{half:1}],['svcTo','End','time',{half:1}],['backFrom','Travel from customer, start','time',{half:1}],['backTo','End','time',{half:1}],['tz','Enter both ends of a trip in the same time zone.','note'],['title','Short title for the day','text',{hint:'Such as Commissioning, or Startup and training'}],['done','What did you do?','area'],['issues','Problems found and how you fixed them','area'],['settings','Settings or logins you set up','area'],['recs','Recommendations','area'],['follow','Follow-up items','area',{hint:'One on each line'}]],
+  fields:[['kind','Type of day','select',{of:DAYK}],['outFrom','Travel there, start','time',{half:1}],['outTo','End','time',{half:1}],['svcFrom','Service, start','time',{half:1}],['svcTo','End','time',{half:1}],['backFrom','Travel back, start','time',{half:1}],['backTo','End','time',{half:1}],['tz','Enter both ends of a trip in the same time zone.','note'],['title','Short title for the day','text',{hint:'Such as Commissioning, or Startup and training'}],['done','What did you do?','area'],['issues','Problems found and how you fixed them','area'],['settings','Settings or logins you set up','area'],['recs','Recommendations','area'],['follow','Follow-up items','area',{hint:'One on each line'}]],
   check:v=>[['outFrom','outTo'],['svcFrom','svcTo'],['backFrom','backTo']].some(([a,b])=>!v[a]!=!v[b])?'Enter both a start and an end time.':'',out:v=>v}
 };
 // Suggestions while typing: companies for the customer, their people for the contact. Any other name is still fine.
@@ -657,7 +659,7 @@ document.addEventListener('click',async e=>{
     else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
     else if(d.form=='contact')openForm('contact',{});
     else if(d.form=='details'){const c=people.find(x=>x.id==d.c),p=d.p===''?c:c.people[d.p];openForm('details',{co:c.id,company:c.person?'':c.name,who:p==c&&!c.person?'':p.name,pid:p.pid||'',has:CF.map(f=>f[0]).filter(f=>p[f])})}
-    else if(d.form=='trip'&&!people&&!cstate){b.disabled=true;await loadContacts();$('[data-form=trip]')?.removeAttribute('disabled');openForm('trip',d.id?{...data.trips[d.id],id:d.id}:{})}
+    else if(d.form=='trip'&&!people&&!cstate){loadContacts();openForm('trip',d.id?{...data.trips[d.id],id:d.id}:{})}
     else if(d.form){const c=F[d.form].col;openForm(d.form,d.form=='day'?{...data.days[cur.id+'_'+d.date],date:d.date}:d.id?{...data[c][d.id],id:d.id}:d.kind?{kind:d.kind}:{})}
     else if(d.hit)takeHit(b);
     else if('range'in d){const r=b.closest('.range');r.classList.contains('open')?shutCal(r):drawCal(r)}
@@ -693,7 +695,6 @@ document.addEventListener('click',async e=>{
     else if('pushon'in d){b.disabled=true;await deviceOn();b.disabled=false}
     else if('pushoff'in d){b.disabled=true;await deviceOff();render()}
     else if('testpush'in d){b.disabled=true;await store.testNotice();toast('Test sent');b.disabled=false}
-    else if('mode'in d){signup=!signup;render()}
     else if('retry'in d){state='loading';render();await store.load()}
     else if('copy'in d){await navigator.clipboard.writeText(report(cur).notes);toast('Notes copied')}
   }catch(x){b.disabled=false;last='';render();toast('copy'in d?'Could not copy. Select the notes text instead.':fail(x))}
@@ -707,12 +708,9 @@ addEventListener('hashchange',()=>{armed='';document.activeElement?.blur?.();con
 document.addEventListener('submit',async e=>{
   if(e.target.id!='auth')return;e.preventDefault();
   const email=$('#a-email').value.trim(),password=$('#a-pass').value,err=$('#aerr'),b=e.target.querySelector('.btn');
-  if(signup&&password.length<10){err.textContent=explain({code:'weak_password'});return}
   err.textContent='';b.disabled=true;
   try{
-    if(signup){await http('/auth/v1/signup?redirect_to='+encodeURIComponent(location.origin+location.pathname),{email,password});
-      signup=false;render();$('#aerr').textContent='Check your email and tap the confirmation link, then sign in here.'}
-    else{keep(await http('/auth/v1/token?grant_type=password',{email,password}));state='loading';render();await store.load();lookDevice().catch(()=>{})}
+    keep(await http('/auth/v1/token?grant_type=password',{email,password}));state='loading';render();await store.load();lookDevice().catch(()=>{});
   }catch(x){err.textContent=explain(x);b.disabled=false}
 });
 
@@ -721,7 +719,7 @@ if(/(access_token|error)=/.test(location.hash)){
   const ok=location.hash.includes('access_token=');history.replaceState(null,'',location.pathname);
   toast(ok?'Email confirmed. Sign in now.':'That link has expired. Sign in, or create the account again.');
 }
-state=session?'loading':'signin';render();
+state=session?'loading':'signin';if(session)store.open();render();
 if(session)store.load();
 const again=()=>{if(['ready','blocked'].includes(state)&&!document.hidden&&session)store.load()};
 document.addEventListener('visibilitychange',again);setInterval(again,60000);setInterval(()=>{if(checking())again()},8000);
