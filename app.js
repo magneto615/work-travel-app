@@ -3,7 +3,7 @@
    its owner list (see supabase/). ---------- */
 const API='https://bhdzzohjzexevzphoerx.supabase.co',KEY='sb_publishable__IiOfN_NpVjcVkvuK4WpEg_taaqeUlQ';
 let pushKey='',device='';
-const COLS=['trips','options','bookings','days','expenses','reports','settings'];
+const COLS=['trips','options','bookings','days','expenses','reports','settings','notes'];
 const data=Object.fromEntries(COLS.map(c=>[c,{}]));
 let state='loading',problem='',writes=0,loading=false,signup=false;
 const mem=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));v===null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{return null}};
@@ -186,6 +186,7 @@ function status(t){
 // What happens next: the words, the tab it is on, and whether it is the user's turn.
 function next(t){
   const now=today(),rep=data.reports[t.id],s=(text,tab,you)=>({text,tab,you});
+  if(asks(t).length)return s('Claude has a question','trip',true);
   if(rep?.submitted||t.completed)return s(rep?.kinesys?'Report '+rep.kinesys+' submitted':'Done','report');
   if(rep?.kinesys)return s('Submit '+rep.kinesys+' in Kinesys','report',true);
   if(rep?.body)return s('Report approved, waiting to be filed','report');
@@ -269,9 +270,23 @@ function items(){
 const listView=()=>`<aside class="list"><div class="ctl"><input id="search" type="search" placeholder="Search customer, place, sales order" aria-label="Search trips" value="${esc(query)}"><div class="tabs" role="tablist">${Object.entries(TABS).map(([k,[l,f]])=>{const n=trips().filter(t=>f(group(t))).length;return`<button role="tab" data-tab="${k}" aria-selected="${k==tab}">${l}${n?`<span class="n">${n}</span>`:''}</button>`}).join('')}</div></div><div id="items">${items()}</div></aside>`;
 const st=(h,b='')=>`<div class="st"><h3>${h}</h3>${b}</div>`;
 const inp=(t,f,l,ph,more='')=>`<div class="row"><label for="i-${f}">${l}</label><input class="in" id="i-${f}" data-field="${f}" value="${esc(t[f]??'')}" placeholder="${ph}" autocomplete="off" ${more}></div>`;
+// Questions, suggestions and notes Claude leaves on a trip. Questions count as the user's turn until answered.
+const drafts={};
+const asks=t=>list('notes',t.id).filter(n=>n.kind=='question'&&!n.answer&&!n.closed);
+function claudeNotes(t){
+  const all=list('notes',t.id).sort((a,b)=>(a.kind=='note')-(b.kind=='note')||(a.createdAt||'').localeCompare(b.createdAt||'')),old=n=>n.closed||n.seen||n.answer&&n.handled;
+  if(!all.length)return'';
+  const one=n=>{const id=esc(n.id),o=Array.isArray(n.options)?n.options.slice(0,6):[],asks=n.kind!='note';
+    return`<div class="sec p note ${asks&&!n.answer&&!old(n)?'ask':''}"><small class="kind">${{question:'Question',suggestion:'Suggestion'}[n.kind]||'Note'}</small>${n.title?`<h4>${esc(n.title)}</h4>`:''}${n.text?`<p class="notes">${esc(n.text)}</p>`:''}${
+      n.answer?`<p><b>You answered:</b> ${esc(n.answer)}</p>${n.handled?'':`<p class="m">Claude picks this up at the next check, within the hour. <button class="txt" data-reans="${id}">Change</button></p>`}`
+      :old(n)?'':asks?`<div class="opts">${o.map((x,i)=>`<button data-ans="${id}" data-i="${i}">${esc(x)}</button>`).join('')}</div><div class="own"><textarea id="n-${id}" data-draft="${id}" rows="1" aria-label="Your own answer" placeholder="${o.length?'Or type your own answer':'Type your answer'}">${esc(drafts[n.id]||'')}</textarea><button class="chkb" data-sendans="${id}">Send</button></div>${n.kind=='suggestion'?`<button class="txt" data-seen="${id}">Dismiss</button>`:''}`
+      :`<button class="txt" data-seen="${id}">Got it</button>`}</div>`};
+  const now=all.filter(n=>!old(n)),was=all.filter(old);
+  return st('From Claude')+now.map(one).join('')+(was.length?`<details class="was"><summary>Earlier (${was.length})</summary>${was.map(one).join('')}</details>`:'');
+}
 function tripTab(t){
   const s=status(t),line=(a,b)=>`<div class="row"><small>${a}</small><span style="flex:none;max-width:65%;text-align:end">${b}</span></div>`;
-  return st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
+  return claudeNotes(t)+st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
   st('Dates',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="sec">${line('Leave',esc(short(t.start)))}${line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))}${line('Return',esc(short(t.end)))}</div>`+
   st('Travel',`<a class="txt" href="#t-${esc(t.id)}-bookings">Open bookings</a>`)+`<div class="sec">${needs(t).map(k=>{const b=books(t,k),p=picked(t,k);return line(KINDS[k],b.length?b.map(x=>esc(x.title)).join('<br>'):p?'Chosen, not booked':opts(t,k).length?'Options ready':'<span class="m">No options yet</span>')}).join('')||'<div class="row">No travel needed</div>'}</div>`+
   st('GSA rates')+`<div class="sec">${inp(t,'mie','Meals per day','Add rate','inputmode="decimal"')}${inp(t,'lodging','Lodging per night','Add rate','inputmode="decimal"')}</div>`+
@@ -398,6 +413,7 @@ function render(){
   if(h!==last){$('#app').innerHTML=last=h}
 }
 document.addEventListener('input',e=>{if(e.target.id=='search'){query=e.target.value;$('#items').innerHTML=items();last=''}});
+document.addEventListener('input',e=>{const k=e.target.dataset?.draft;if(k)drafts[k]=e.target.value});
 document.addEventListener('focusout',()=>setTimeout(()=>{if(!typing())render()},150));
 document.addEventListener('change',async e=>{
   const el=e.target,f=el.dataset?.field;if(!f||!cur)return;const id=cur.id;let v=el.value.trim();
@@ -534,6 +550,10 @@ document.addEventListener('click',async e=>{
     else if('close'in d)closeForm();
     else if('discard'in d){mem(dkey(form),null);openForm(form.type,form.x)}
     else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
+    else if(d.ans||d.sendans){const id=d.ans||d.sendans,v=d.ans?data.notes[id].options[d.i]:$('#n-'+id).value.trim();if(!v){toast('Type an answer first.');return}
+      document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
+    else if(d.reans){b.disabled=true;await store.save('notes',d.reans,{answer:''})}
+    else if(d.seen){b.disabled=true;await store.save('notes',d.seen,{seen:true})}
     else if(d.pick){const o=data.options[d.pick];b.disabled=true;await store.save('trips',cur.id,{picks:{...cur.picks,[o.kind]:cur.picks?.[o.kind]==o.id?null:o.id}})}
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
     else if('out'in d){b.disabled=true;await deviceOff().catch(()=>{});signOut()}

@@ -51,21 +51,22 @@ async function push() {
   return { devices: devices.length, due: due.length, sent, problems };
 }
 
-async function check() {
+async function check(answer = false) {
   const url = Deno.env.get("CLAUDE_CHECK_URL"), token = Deno.env.get("CLAUDE_CHECK_TOKEN");
+  if (answer && !token) return { state: "hourly" };
   let state = "not_set_up", status = 0;
   if (url && token && /^https:\/\/api\.anthropic\.com\/v1\/claude_code\/routines\/[\w-]+\/fire$/.test(url)) {
     try {
       const r = await fetch(url, {
         method: "POST", signal: AbortSignal.timeout(15000),
         headers: { Authorization: "Bearer " + token, "anthropic-version": "2023-06-01", "Content-Type": "application/json" },
-        body: JSON.stringify({ text: "Check now was tapped in the phone app. Run the same check." }),
+        body: JSON.stringify({ text: (answer ? "A question was answered in the phone app." : "Check now was tapped in the phone app.") + " Run the same check." }),
       });
       status = r.status;
       state = r.ok ? "started" : r.status === 429 ? "busy" : "failed";
     } catch { state = "failed"; }
   }
-  await sql`select travel.save('settings', 'claude', ${sql.json({ askState: state })})`;
+  await sql`select travel.save('settings', 'claude', ${sql.json(answer && state === "started" ? { askState: state, askedAt: new Date().toISOString() } : answer ? {} : { askState: state })})`;
   return { state, status };
 }
 
@@ -73,6 +74,6 @@ Deno.serve(async (req) => {
   const secret = await key("hook_secret");
   if (req.method !== "POST" || !secret || !same(req.headers.get("x-hook-secret") ?? "", secret)) return new Response("Not found", { status: 404 });
   const { what } = await req.json().catch(() => ({ what: "" }));
-  const out = what === "push" ? await push() : what === "check" ? await check() : what === "keys" ? { ready: !!(await pushKeys()).publicKey } : { unknown: true };
+  const out = what === "push" ? await push() : what === "check" ? await check() : what === "answer" ? await check(true) : what === "keys" ? { ready: !!(await pushKeys()).publicKey } : { unknown: true };
   return Response.json(out);
 });
