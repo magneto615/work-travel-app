@@ -139,9 +139,11 @@ function tripDays(t){
   return out;
 }
 // A hotel marked per diem goes on the report at the GSA lodging rate for every night away, with no booking or receipt.
-// A hotel booking, or a hotel expense typed in, takes its place so the hotel is never charged twice.
+// A hotel booking takes its place, at the higher of the bill and the GSA rate. Hotel expenses typed in replace it only
+// when they add up to more, so the hotel is never charged twice or below the GSA rate.
 const perDiemNights=t=>tripDays(t).slice(0,-1).filter(d=>d.kind!='off').length;
-const perDiemHotel=t=>!!t.hotelPerDiem&&perDiemNights(t)>0&&!books(t,'hotel').length&&!list('expenses',t.id).some(e=>e.code=='T4');
+const hotelSpend=t=>list('expenses',t.id).filter(e=>e.code=='T4').reduce((n,e)=>n+(num(e.amount)||0),0);
+const perDiemHotel=t=>!!t.hotelPerDiem&&perDiemNights(t)>0&&!books(t,'hotel').length&&!(hotelSpend(t)>cents((t.lodging||0)*perDiemNights(t)));
 const noted=d=>!!(d.done||d.issues||d.settings||d.recs);
 function report(t){
   const days=tripDays(t),now=today(),time=[],exp=[],miss=[];
@@ -159,8 +161,8 @@ function report(t){
       if(b.total!=null&&g>b.total){l.amount=g;l.desc=`GSA lodging rate, ${plural(b.nights,'night')}`;l.note=`Higher than the hotel bill of ${usd(b.total)}`}}
     exp.push(l);
   }
-  if(perDiemHotel(t)&&t.lodging){const n=perDiemNights(t);exp.push({date:t.start,code:'T4',desc:`GSA lodging rate, ${plural(n,'night')}`,vendor:'Per Diem',amount:cents(t.lodging*n),perDiem:true,edit:['trip',t.id],note:`${usd(t.lodging)} a night`})}
-  for(const e of list('expenses',t.id))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:e.amount,receipt:!!e.receipt,edit:['expense',e.id],note:''});
+  if(perDiemHotel(t)&&t.lodging){const n=perDiemNights(t);exp.push({date:t.start,code:'T4',desc:`GSA lodging rate, ${plural(n,'night')}`,vendor:'Per Diem',amount:cents(t.lodging*n),perDiem:true,edit:['trip',t.id],note:hotelSpend(t)?`Higher than the hotel bill of ${usd(hotelSpend(t))}`:`${usd(t.lodging)} a night`})}
+  for(const e of list('expenses',t.id))if(!(e.code=='T4'&&t.lodging&&perDiemHotel(t)))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:e.amount,receipt:!!e.receipt,edit:['expense',e.id],note:''});
   exp.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.code.localeCompare(b.code));
   if(!t.so)miss.push('Sales order or project number');
   if(!t.mie)miss.push('GSA meal rate');
@@ -388,7 +390,7 @@ function bookIt(t,k,p){
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
 const ownHotel=t=>gap(t.start,t.end)>0&&!needs(t).includes('hotel')&&!books(t,'hotel').length;
-const perDiemRow=t=>{const n=perDiemNights(t);return n?`<label class="row dm"><span><b>Per diem hotel</b><small>${!t.hotelPerDiem?'Puts the GSA lodging rate on the report':!perDiemHotel(t)?'The hotel expense you added is on the report instead':t.lodging?`${usd(cents(t.lodging*n))} on the report: ${plural(n,'night')} at ${usd(t.lodging)}`:'Goes on the report once the GSA lodging rate is filled in'}</small></span><input type="checkbox" role="switch" class="sw" data-perdiem ${t.hotelPerDiem?'checked':''}></label>`:''};
+const perDiemRow=t=>{const n=perDiemNights(t);return n?`<label class="row dm"><span><b>Per diem hotel</b><small>${!t.hotelPerDiem?'Puts the GSA lodging rate on the report':!perDiemHotel(t)?'Your hotel expense is higher, so it is on the report instead':t.lodging?`${usd(cents(t.lodging*n))} on the report: ${plural(n,'night')} at ${usd(t.lodging)}`:'Goes on the report once the GSA lodging rate is filled in'}</small></span><input type="checkbox" role="switch" class="sw" data-perdiem ${t.hotelPerDiem?'checked':''}></label>`:''};
 const hotelBlock=t=>said(t,'hotel')?fold(t.id+'hotel',true,'Hotel',said(t,'hotel').note?'Confirmation not found':'Looking for the confirmation',lookup(t,'hotel'),'sec'):fold(t.id+'hotel',false,'Hotel',t.hotelPerDiem?'Per diem, you are booking this yourself':t.checks?.hotel?'Marked as done on the checklist':'You are booking this yourself',`${perDiemRow(t)}<p>Claude can find hotels near the customer and book the one you choose.</p><button class="btn wide" data-findhotel>Find hotels for me</button><button class="chkb" data-booked="hotel">I booked it</button><div class="ends"><button class="txt" data-form="booking" data-kind="hotel">Add a booking yourself</button></div>`,(t.checks?.hotel?'ok ':'')+'sec');
 // "I booked it" saves trips.booked[kind] = {at}. Claude finds the confirmation email, adds the booking and clears this,
 // or leaves a note here when nothing matches.
