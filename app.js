@@ -309,7 +309,7 @@ const legText=o=>`${hm(o.depart)} – ${hm(o.arrive)}${(o.arrive||'').slice(0,10
 // Which sections are open. Until one is tapped, the first choice still to make is open and the rest are closed.
 const folds={};
 const fold=(key,open,title,sum,body,cls='')=>`<details class="fold ${cls}" data-fold="${esc(key)}" ${folds[key]??open?'open':''}><summary><span><b>${title}</b>${sum?`<small>${sum}</small>`:''}</span>${icon('M6 9l6 6 6-6')}</summary><div>${body}</div></details>`;
-const optRow=(o,on,main,sub,price)=>{const u=https(o.url);return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}</div>`};
+const optRow=(o,on,main,sub,price)=>{const u=https(o.url);return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}<button class="del" data-delopt="${esc(o.id)}" aria-label="Delete ${esc(o.title)}">${icon('M6 6l12 12M18 6L6 18')}</button></div>`};
 function flightLegs(t){
   const out=pickOne(t,'flightOut'),back=pickOne(t,'flightBack'),f=fare(t,out,back),est=x=>x?usd0(num(x.price))+(x.est?' est.':''):'Not checked';
   const low=o=>{const a=legs(t,'back').map(b=>fare(t,o,b)).filter(x=>x?.price!=null).sort((x,y)=>x.price-y.price)[0];return a?'from '+usd0(num(a.price)):''};
@@ -328,7 +328,9 @@ function kindBlock(t,k,first){
   const bs=books(t,k),os=opts(t,k),p=picked(t,k),split=k=='flight'&&os.some(o=>o.leg);let h='',sum;
   for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
-  else if(!os.length){sum='No options yet';h=`<p class="m">${esc(claudeLine())}</p>`}
+  else if(!os.length){
+    const r=t.relook?.kinds?.includes(k)&&t.relook;sum=r?'New options coming':'No options yet';
+    h=`<p>${r?(r.why=='dates'?'The trip dates changed, so the old options were cleared. ':'')+'Claude looks up new ones at the next check, within the hour.':esc(claudeLine())}</p>${r?'':`<button class="chkb" data-relook="${k}">Look up options</button>`}`}
   else{
     const half=split&&!p&&(pickOne(t,'flightOut')||pickOne(t,'flightBack'));
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
@@ -337,7 +339,7 @@ function kindBlock(t,k,first){
     if(p)h+=k=='flight'?`<p>United does not allow Claude to book, so you book this one. Use the United Explorer card for the free checked bag and pick window seats.</p><button class="btn wide" data-form="booking" data-kind="flight">I booked it</button>`
       :`<p>Claude books this on your desktop and shows you the final total before paying.</p>`;
   }
-  return fold(t.id+k,first,KINDS[k],sum,h+`<button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>`,(bs.length||p?'ok ':'')+'sec');
+  return fold(t.id+k,first,KINDS[k],sum,h+`<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>${!bs.length&&os.length?`<button class="txt" data-delall="${k}">Delete all options</button>`:''}</div>`,(bs.length||p?'ok ':'')+'sec');
 }
 const bookingsTab=t=>{const ks=needs(t),first=ks.find(k=>!books(t,k).length&&opts(t,k).length&&!picked(t,k));return ks.length?`<div class="folds">${ks.map(k=>kindBlock(t,k,k==first)).join('')}</div>`:'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>'};
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
@@ -551,11 +553,12 @@ dlg.addEventListener('submit',async e=>{
   const bad=S.check?.(v);if(bad){err.textContent=bad;return}
   const b=$('#save');b.disabled=true;b.textContent='Saving…';
   try{
+    const moved=f.type=='trip'&&f.x.id&&(v.start!=f.x.start||v.end!=f.x.end)&&Object.keys(KINDS).some(k=>opts(f.x,k).length&&!books(f.x,k).length);
     const out=S.out(v,f.x),isDay=f.type=='day',id=isDay?f.trip+'_'+f.x.date:f.x.id||(f.newId??=store.id());
     if(f.x.id)await store.save(S.col,id,out);
     else await store.save(S.col,id,{id,...out,...(f.trip?{tripId:f.trip}:{}),...(isDay?{date:f.x.date}:{}),...(f.type=='booking'?{kind:f.x.kind}:{})});
     if(S.col=='contacts'){merge([...rawContacts,{id,...out}]);last='';render()}
-    closeForm(true);toast('Saved');if(f.type=='trip'&&!f.x.id){tab=group(data.trips[id]);location.hash='t-'+id;last='';render()}
+    closeForm(true);toast(moved?'Dates changed. Old options were cleared.':'Saved');if(moved)store.load();if(f.type=='trip'&&!f.x.id){tab=group(data.trips[id]);location.hash='t-'+id;last='';render()}
   }catch(e){err.textContent=fail(e);b.disabled=false;b.textContent='Save'}
 });
 async function remove(){
@@ -590,6 +593,12 @@ document.addEventListener('click',async e=>{
       document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
     else if(d.reans){b.disabled=true;await store.save('notes',d.reans,{answer:''})}
     else if(d.seen){b.disabled=true;await store.save('notes',d.seen,{seen:true})}
+    else if(d.delopt||d.delall){
+      if(b.dataset.sure!='1'){for(const x of document.querySelectorAll('[data-sure]')){x.innerHTML=x.dataset.was;delete x.dataset.sure}b.dataset.was=b.innerHTML;b.dataset.sure='1';b.textContent=d.delopt?'Delete?':'Tap again to delete all';return}
+      const t=cur,ids=d.delopt?[d.delopt]:opts(t,d.delall).map(o=>o.id),picks=Object.fromEntries(Object.entries(t.picks||{}).map(([k,v])=>[k,ids.includes(v)?null:v]));b.disabled=true;last='';
+      if(JSON.stringify(picks)!=JSON.stringify(t.picks||{}))await store.save('trips',t.id,{picks});
+      await Promise.all(ids.map(i=>store.hide('options',i)));toast(ids.length>1?'Options deleted':'Option deleted')}
+    else if(d.relook){b.disabled=true;await store.save('trips',cur.id,{relook:{at:new Date().toISOString(),why:'asked',kinds:[...new Set([...(cur.relook?.kinds||[]),d.relook])]}});toast('Claude will look up new options')}
     else if(d.pick){const o=data.options[d.pick],k=o.leg?o.leg=='out'?'flightOut':'flightBack':o.kind,on=cur.picks?.[k]!=o.id;b.disabled=true;if(o.leg)delete folds[cur.id+o.leg];else if(on)delete folds[cur.id+o.kind];await store.save('trips',cur.id,{picks:{...cur.picks,[k]:on?o.id:null}})}
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
     else if('out'in d){b.disabled=true;await deviceOff().catch(()=>{});signOut()}
