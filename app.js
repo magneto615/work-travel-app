@@ -2,6 +2,7 @@
    public by design: the database answers only a signed-in account that is on
    its owner list (see supabase/). ---------- */
 const API='https://bhdzzohjzexevzphoerx.supabase.co',KEY='sb_publishable__IiOfN_NpVjcVkvuK4WpEg_taaqeUlQ';
+let pushKey='',device='';
 const COLS=['trips','options','bookings','days','expenses','reports','settings'];
 const data=Object.fromEntries(COLS.map(c=>[c,{}]));
 let state='loading',problem='',writes=0,loading=false,signup=false;
@@ -15,7 +16,7 @@ async function http(path,body,token){
   if(!r.ok)throw{code:r.status==401?'signed_out':r.status>=500?'server':j?.error_code||j?.code||'refused',status:r.status};
   return j;
 }
-const keep=j=>{session=j?.access_token?{token:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000}:null;mem('wt-session',session)};
+const keep=j=>{session=j?.access_token?{token:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000,email:j.user?.email||session?.email||''}:null;mem('wt-session',session)};
 function signOut(){keep(null);people=null;rawContacts=[];cstate='';opened.clear();for(const c of COLS)data[c]={};
   try{Object.keys(localStorage).filter(k=>k.startsWith('wt:')).forEach(k=>localStorage.removeItem(k))}catch{}
   state='signin';problem='';location.hash='';render()}
@@ -40,11 +41,15 @@ const store={
       if(c=='trips')for(const k of COLS)for(const[i,v]of Object.entries(data[k]))if(v.tripId==id)delete data[k][i];render()}
     finally{writes++}
   },
+  checkNow:async()=>{const d=await rpc('app_check_now');data.settings.claude={...d,id:'claude'};render()},
+  deviceOn:s=>rpc('app_device_on',{p_endpoint:s.endpoint,p_keys:s.toJSON().keys}),
+  deviceOff:e=>rpc('app_device_off',{p_endpoint:e}),
+  testNotice:()=>rpc('app_test_notice'),
   contacts:after=>rpc('app_contacts',{p_after:after}),
   async load(){
     if(loading)return;loading=true;const w=writes;
     try{
-      const r=await rpc('app_load');
+      const r=await rpc('app_load');pushKey=r.pushKey||'';
       if(w!=writes&&state=='ready')return;
       for(const c of COLS)data[c]={};
       for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id};
@@ -90,7 +95,6 @@ const plural=(n,w)=>n+' '+w+(n==1?'':'s');
 const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)};
 const fail=e=>'This may not have saved. '+(explain(e));
 
-const TOOLS='<button data-out aria-label="Sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg></button>';
 const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>${signup?'Create your account':'Sign in'}</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password${signup?'<small>At least 10 characters</small>':''}<input id="a-pass" type="password" autocomplete="${signup?'new-password':'current-password'}" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">${signup?'Create account':'Sign in'}</button><button type="button" class="txt" data-mode>${signup?'I already have an account':'Create an account'}</button></form>`
   :state=='waiting'?'<p style="padding:24px 0">You are signed in, but this account has no access yet. Tell Claude in your project that you have signed in, then try again.</p><button class="btn" data-retry>Try again</button> <button class="txt" data-out>Sign out</button>'
   :`<p style="padding:24px 0">${esc(state=='loading'?'Loading your trips…':problem)}</p>${state=='blocked'?'<button class="btn" data-retry>Try again</button>':''}`)+'</div>';
@@ -203,9 +207,48 @@ function next(t){
 const claudeLine=()=>{const s=data.settings.claude;
   return s?.auto?`Claude checks this app on a schedule${s.lastCheck?'. Last check: '+new Date(s.lastCheck).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''}.`:'Automatic checking is not on yet. Tell Claude in your project and it will pick this up.'};
 
-// Claude looks at the app every hour. This page has no way to call Claude itself, so it only says when that last happened.
 const at=t=>new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
-const checkBar=()=>{const c=data.settings.claude;return`<div class="chkbar"><span>${c?.auto?'Claude checks every hour.':''}${c?.lastCheck?' Last checked '+esc(at(c.lastCheck)):''}</span></div>`};
+// "Check now" asks the server to start Claude's check. It counts as running until Claude records a newer check.
+const checking=()=>{const c=data.settings.claude,a=c?.askedAt?Date.parse(c.askedAt):0;return a>Date.parse(c?.lastCheck||0)&&Date.now()-a<600000&&['sending','started'].includes(c.askState)};
+const askProblem=()=>{const c=data.settings.claude;if(!c?.askedAt||Date.parse(c.askedAt)<=Date.parse(c.lastCheck||0))return'';
+  return{not_set_up:'Check now is not connected yet.',busy:'Claude was asked too many times this hour.',failed:'Claude could not be reached.'}[c.askState]||(checking()?'':'Claude did not finish that check.')};
+const checkBtn=()=>`<button class="chkb" data-check ${checking()?'disabled':''}>${checking()?'Checking…':'Check now'}</button>`;
+const checkText=()=>{const c=data.settings.claude,p=askProblem();return checking()?'Claude is checking now. This page updates by itself.':(p?p+' The hourly check will pick it up. ':'')+(c?.lastCheck?'Last checked '+at(c.lastCheck):'')};
+const checkBar=()=>`<div class="chkbar"><span>${esc(checkText())}</span></div>`;
+
+/* ---------- Settings and notifications ---------- */
+const NOTICES={options:['Travel options are ready','When flights, hotels or cars are in the app'],question:['Claude has a question','When a trip is waiting on your answer'],booked:['Booking added','When Claude adds a booking to a trip'],leave:['Leaving tomorrow','9 AM Eastern, the day before a trip'],notes:["Today's work notes",'7 PM at the trip, on work days without notes'],fuel:['Fill the tank','About 2 hours before the rental car goes back'],report:['Trip report to review','9 AM Eastern, the day after you get home']};
+const canPush=()=>'serviceWorker'in navigator&&'PushManager'in window&&'Notification'in window;
+async function lookDevice(){
+  let d;
+  if(!canPush())d=/iPhone|iPad/.test(navigator.userAgent)&&!navigator.standalone?'home':'none';
+  else if(Notification.permission=='denied')d='denied';
+  else{const s=await(await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();d=s&&Notification.permission=='granted'?'on':'off';if(d=='on'&&device!='on')store.deviceOn(s).catch(()=>{})}
+  if(d!=device){device=d;render()}
+}
+async function deviceOn(){
+  if(!pushKey)throw{code:'server'};
+  // The permission question has to come straight from the tap.
+  if(await Notification.requestPermission()!='granted'){await lookDevice();return}
+  const reg=await navigator.serviceWorker.ready,key=Uint8Array.from(atob(pushKey.replace(/-/g,'+').replace(/_/g,'/')),c=>c.charCodeAt(0));
+  const s=await reg.pushManager.getSubscription()||await reg.pushManager.subscribe({userVisibleOnly:true,applicationServerKey:key});
+  await store.deviceOn(s);device='on';render();await store.testNotice();toast('Notifications are on');
+}
+async function deviceOff(){
+  const s=canPush()&&await(await navigator.serviceWorker.getRegistration())?.pushManager.getSubscription();
+  if(s){await store.deviceOff(s.endpoint);await s.unsubscribe()}device='off';
+}
+function settingsView(){
+  const n=data.settings.notify||{},c=data.settings.claude;
+  const phone={on:`<div class="row"><span><b>On for this phone</b></span><span class="btns"><button class="txt" data-testpush>Send a test</button><button class="txt" data-pushoff>Turn off</button></span></div>`,
+    off:'<div class="row"><span><b>Off on this phone</b><small>Turn on to get the ones switched on below</small></span><button class="chkb" data-pushon>Turn on</button></div>',
+    denied:'<div class="row"><span><b>Blocked on this phone</b><small>Allow them in iPhone Settings, under Notifications, Work travel</small></span></div>',
+    home:'<div class="row"><span><b>Open the app from your Home Screen</b><small>In Safari, tap Share, then Add to Home Screen. Then open it from that icon and come back here</small></span></div>',
+    none:'<div class="row"><span><b>Not available in this browser</b></span></div>'}[device]||'';
+  return`<main class="w set">${st('Notifications')}<div class="sec">${phone}${Object.entries(NOTICES).map(([k,[t,d]])=>`<label class="row"><span><b>${t}</b><small>${d}</small></span><input type="checkbox" role="switch" class="sw" data-notice="${k}" ${n[k]===false?'':'checked'}></label>`).join('')}</div>`+
+    st('Claude')+`<div class="sec"><div class="row"><span><b>${c?.auto?'Checks this app every hour':'Automatic checking is off'}</b><small>${esc(checkText())}</small></span>${checkBtn()}</div></div>`+
+    st('Account')+`<div class="sec"><div class="row"><span><b>Signed in</b>${session?.email?`<small>${esc(session.email)}</small>`:''}</span><button class="txt" data-out>Sign out</button></div></div></main>`;
+}
 
 /* ---------- Screens, laid out like the Orders app: tabs of cards, then one trip ---------- */
 const icon=d=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
@@ -334,8 +377,8 @@ function contactItems(){
 }
 const contactsView=()=>{const s=data.settings.contacts?.lastSync;return`<div class="ctl one"><input id="csearch" type="search" placeholder="Name, company, phone or address" aria-label="Search contacts" autocomplete="off" value="${esc(cquery)}"></div><main class="w" id="citems">${contactItems()}</main>${s?`<p class="m w">Last synced from Kinesys ${esc(new Date(s).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}</p>`:''}`};
 function dock(){
-  const n=trips().filter(t=>status(t)!='done'&&next(t).you).length,on=location.hash=='#contacts';
-  return`<nav class="dock" aria-label="Pages"><span class="brand">Work Travel</span><button data-go="" ${on?'':'aria-current="page"'}>${icon('M4 8h16v12H4zM9 8V4h6v4M4 13h16')}Travel${n?`<span class="badge" aria-label="${plural(n,'trip')} waiting on you">${n}</span>`:''}</button><button data-go="contacts" ${on?'aria-current="page"':''}>${icon('M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a5 5 0 0 0-4-4.9')}Contacts</button></nav>`;
+  const n=trips().filter(t=>status(t)!='done'&&next(t).you).length,on=location.hash=='#contacts',set=location.hash=='#settings';
+  return`<nav class="dock" aria-label="Pages"><span class="brand">Work Travel</span><button data-go="" ${on||set?'':'aria-current="page"'}>${icon('M4 8h16v12H4zM9 8V4h6v4M4 13h16')}Travel${n?`<span class="badge" aria-label="${plural(n,'trip')} waiting on you">${n}</span>`:''}</button><button data-go="contacts" ${on?'aria-current="page"':''}>${icon('M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a5 5 0 0 0-4-4.9')}Contacts</button><button data-go="settings" ${set?'aria-current="page"':''}>${icon('M4 7h9M17 7h3M4 17h3M11 17h9M15 4.5v5M9 14.5v5')}Settings</button></nav>`;
 }
 document.addEventListener('input',e=>{if(e.target.id=='csearch'){cquery=e.target.value;climit=60;$('#citems').innerHTML=contactItems();last=''}});
 
@@ -346,8 +389,9 @@ function render(){
   const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
   if(typing()&&state=='ready')return;
   let h=gate();
-  const page=location.hash=='#contacts',refresh=`<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>${TOOLS}`;
+  const page=location.hash=='#contacts',refresh=`${page||location.hash=='#settings'?'':checkBtn()}<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>`;
   if(!h&&page){if(!people&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
+  if(!h&&location.hash=='#settings')h=head(refresh,'Settings')+settingsView()+dock();
   if(!h)h=head(refresh)+(problem?`<p class="m warn" style="padding:8px 16px">${esc('Showing what was loaded earlier. '+problem)}</p>`:'')+
     `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
   document.body.classList.toggle('open',!!cur&&state=='ready');
@@ -377,7 +421,7 @@ const F={
   out:({needFlight,needHotel,needCar,...v},x)=>({...v,companyId:firm(v.customer)?.id||'',from:v.from.toUpperCase(),to:v.to.toUpperCase(),needs:{flight:needFlight,hotel:needHotel,car:needCar},...(x.id?{}:{picks:{},createdAt:new Date().toISOString()})})},
  booking:{title:x=>(x.id?'Edit ':'Add ')+KINDS[x.kind].toLowerCase()+' booking',col:'bookings',
   init:x=>{if(x.id)return x;const o=picked(cur,x.kind),n=gap(cur.start,cur.end);return{title:o?.title||'',detail:o?.detail||'',total:num(o?.price),date:cur.start,vendor:{flight:'United Airlines',hotel:'Capital One Travel',car:'Hertz'}[x.kind],nights:n||1,arrive:o?.arrive||'',leave:o?.leave||'',...x}},
-  fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
+  fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['dropoff','Car goes back (local time)','datetime-local',{only:'car'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
  expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
   fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
  day:{title:x=>short(x.date),col:'days',init:x=>({...x,kind:tripDays(cur).find(d=>d.date==x.date)?.kind}),
@@ -492,11 +536,19 @@ document.addEventListener('click',async e=>{
     else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
     else if(d.pick){const o=data.options[d.pick];b.disabled=true;await store.save('trips',cur.id,{picks:{...cur.picks,[o.kind]:cur.picks?.[o.kind]==o.id?null:o.id}})}
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
-    else if('out'in d)signOut();
+    else if('out'in d){b.disabled=true;await deviceOff().catch(()=>{});signOut()}
+    else if('check'in d){b.disabled=true;await store.checkNow();setTimeout(()=>store.load(),4000)}
+    else if('pushon'in d){b.disabled=true;await deviceOn();b.disabled=false}
+    else if('pushoff'in d){b.disabled=true;await deviceOff();render()}
+    else if('testpush'in d){b.disabled=true;await store.testNotice();toast('Test sent');b.disabled=false}
     else if('mode'in d){signup=!signup;render()}
     else if('retry'in d){state='loading';render();await store.load()}
     else if('copy'in d){await navigator.clipboard.writeText(report(cur).notes);toast('Notes copied')}
   }catch(x){b.disabled=false;last='';render();toast('copy'in d?'Could not copy. Select the notes text instead.':fail(x))}
+});
+document.addEventListener('change',async e=>{
+  const k=e.target.dataset?.notice;if(!k)return;const on=e.target.checked;e.target.blur();
+  try{await store.save('settings','notify',{[k]:on})}catch(x){last='';render();toast(fail(x))}
 });
 addEventListener('hashchange',()=>{armed='';document.activeElement?.blur?.();const id=cur?.id;render();if(cur?.id!=id)scrollTo(0,cur?0:listY)});
 
@@ -508,7 +560,7 @@ document.addEventListener('submit',async e=>{
   try{
     if(signup){await http('/auth/v1/signup?redirect_to='+encodeURIComponent(location.origin+location.pathname),{email,password});
       signup=false;render();$('#aerr').textContent='Check your email and tap the confirmation link, then sign in here.'}
-    else{keep(await http('/auth/v1/token?grant_type=password',{email,password}));state='loading';render();await store.load()}
+    else{keep(await http('/auth/v1/token?grant_type=password',{email,password}));state='loading';render();await store.load();lookDevice().catch(()=>{})}
   }catch(x){err.textContent=explain(x);b.disabled=false}
 });
 
@@ -520,5 +572,9 @@ if(/(access_token|error)=/.test(location.hash)){
 state=session?'loading':'signin';render();
 if(session)store.load();
 const again=()=>{if(['ready','blocked'].includes(state)&&!document.hidden&&session)store.load()};
-document.addEventListener('visibilitychange',again);setInterval(again,60000);
-if('serviceWorker'in navigator&&location.protocol=='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});
+document.addEventListener('visibilitychange',again);setInterval(again,60000);setInterval(()=>{if(checking())again()},8000);
+document.addEventListener('visibilitychange',()=>document.hidden||lookDevice().catch(()=>{}));
+if('serviceWorker'in navigator){
+  navigator.serviceWorker.register('sw.js').catch(()=>{}).then(()=>session&&lookDevice()).catch(()=>{});
+  navigator.serviceWorker.addEventListener('message',e=>{if(/^[\w-]*$/.test(e.data?.go??'!')){location.hash=e.data.go;store.load()}});
+}else lookDevice().catch(()=>{});

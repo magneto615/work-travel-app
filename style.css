@@ -134,3 +134,7 @@ textarea{min-height:96px;resize:vertical}
  .card:hover{border-color:#d6ccbf}.ctl.one{padding-inline:32px}#toast{left:calc(50% + var(--side)/2);bottom:32px}
  dialog{margin:auto;max-width:600px;max-height:88vh;border-radius:18px}}
 .auth{display:grid;gap:14px;max-width:420px;padding:28px 0 48px}.auth h2{font-size:28px}
+
+.set{padding-bottom:110px}.set .row b{font-weight:600}.set .row small{display:block}.btns{display:flex;gap:14px;flex:none}
+.set .chkb{height:36px;padding:0 14px;border:1px solid var(--line);border-radius:18px;background:#fff;font-size:13px;font-weight:600;white-space:nowrap;flex:none}.set .chkb:disabled{opacity:.6}
+.sw{appearance:none;-webkit-appearance:none;flex:none;width:50px;height:30px;border-radius:15px;background:#cfc7bd;position:relative;margin:0;transition:background .15s}.sw::after{content:'';position:absolute;top:3px;left:3px;width:24px;height:24px;border-radius:12px;background:#fff;transition:transform .15s}.sw:checked{background:var(--gold)}.sw:checked::after{transform:translateX(20px)}.sw:focus-visible{outline:2px solid var(--ink);outline-offset:2px}
