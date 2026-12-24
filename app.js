@@ -215,6 +215,8 @@ function next(t){
   if(open.length)return s('Waiting for Claude to find options','bookings');
   const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
 }
+// A tap starts Claude right away once Check now is connected; until then the hourly check picks it up.
+const soon=()=>{const c=data.settings.claude;return c?.askedAt&&c.askState&&c.askState!='not_set_up'?'right away, usually within a few minutes':'at the next check, within the hour'};
 const claudeLine=()=>{const s=data.settings.claude;
   return s?.auto?`Claude checks this app on a schedule${s.lastCheck?'. Last check: '+new Date(s.lastCheck).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''}.`:'Automatic checking is not on yet. Tell Claude in your project and it will pick this up.'};
 
@@ -288,7 +290,7 @@ function claudeNotes(t){
   if(!all.length)return'';
   const one=n=>{const id=esc(n.id),o=Array.isArray(n.options)?n.options.slice(0,6):[],asks=n.kind!='note';
     return`<div class="sec p note ${asks&&!n.answer&&!old(n)?'ask':''}"><small class="kind">${{question:'Question',suggestion:'Suggestion'}[n.kind]||'Note'}</small>${n.title?`<h4>${esc(n.title)}</h4>`:''}${n.text?`<p class="notes">${esc(n.text)}</p>`:''}${
-      n.answer?`<p><b>You answered:</b> ${esc(n.answer)}</p>${n.handled?'':`<p class="m">Claude picks this up at the next check, within the hour. <button class="txt" data-reans="${id}">Change</button></p>`}`
+      n.answer?`<p><b>You answered:</b> ${esc(n.answer)}</p>${n.handled?'':`<p class="m">Claude picks this up ${soon()}. <button class="txt" data-reans="${id}">Change</button></p>`}`
       :old(n)?'':asks?`<div class="opts">${o.map((x,i)=>`<button data-ans="${id}" data-i="${i}">${esc(x)}</button>`).join('')}</div><div class="own"><textarea id="n-${id}" data-draft="${id}" rows="1" aria-label="Your own answer" placeholder="${o.length?'Or type your own answer':'Type your answer'}">${esc(drafts[n.id]||'')}</textarea><button class="chkb" data-sendans="${id}">Send</button></div>${n.kind=='suggestion'?`<button class="txt" data-seen="${id}">Dismiss</button>`:''}`
       :`<button class="txt" data-seen="${id}">Got it</button>`}</div>`};
   const now=all.filter(n=>!old(n)),was=all.filter(old);
@@ -374,10 +376,10 @@ function bookIt(t,k,p){
   const w=k=='car'?'car':'hotel',a=bookAsked(t,k),c=a&&t.confirm?.[k];
   const stop=`<button class="txt" data-stopbook="${k}">Stop this booking</button>`;
   if(c)return`<div class="plan"><p><b>Tap yes in the chat to pay${c.total!=null?' '+usd(num(c.total)):''}</b></p>${c.terms?`<p class="m">${esc(c.terms)}</p>`:''}</div>${stop}`;
-  if(a)return`<p><b>Sent to Claude, ${esc(at(a.at))}</b></p>${stop}`;
+  if(a)return`<p><b>Sent to Claude, ${esc(at(a.at))}</b></p><p class="m">Claude picks this up ${soon()}.</p>${stop}`;
   const terms=[p.priceNote,p.terms].filter(Boolean).join('. ');
   return`<div class="total"><span>Total${terms?`<small>${esc(terms)}</small>`:''}</span><span>${p.price!=null?usd(num(p.price)):'Not known'}</span></div><button class="btn wide" data-book="${k}">Send this ${w} to Claude to book</button>`+
-    (t.relook?.kinds?.includes(k)?'<p class="m">New prices are coming at the next check, within the hour.</p>':`<button class="txt" data-relook="${k}">Get new prices</button>`);
+    (t.relook?.kinds?.includes(k)?`<p class="m">Claude gets new prices ${soon()}.</p>`:`<button class="txt" data-relook="${k}">Get new prices</button>`);
 }
 // An overnight trip where the user said no hotel was needed: they book it themselves.
 const ownHotel=t=>gap(t.start,t.end)>0&&!needs(t).includes('hotel')&&!books(t,'hotel').length;
@@ -385,7 +387,6 @@ const hotelBlock=t=>said(t,'hotel')?fold(t.id+'hotel',true,'Hotel',said(t,'hotel
 // "I booked it" saves trips.booked[kind] = {at}. Claude finds the confirmation email, adds the booking and clears this,
 // or leaves a note here when nothing matches.
 const said=(t,k)=>!books(t,k).length&&t.booked?.[k]||null;
-const soon=()=>{const c=data.settings.claude;return c?.askedAt&&c.askState&&c.askState!='not_set_up'?'now, usually within a few minutes':'at the next check, within the hour'};
 const lookup=(t,k)=>{const x=said(t,k);
   return(x.note?`<p><b>No matching confirmation yet</b></p><p>${esc(x.note)}</p><button class="chkb" data-booked="${k}">Look again</button>`:`<p><b>Claude is looking for the confirmation email</b></p><p class="m">You said this was booked ${esc(at(x.at))}. Claude checks your email ${soon()}, and fills in the booking.</p>`)+
     `<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">Enter it yourself</button><button class="txt" data-unbooked="${k}">Not booked yet</button></div>`};
@@ -396,7 +397,7 @@ function kindBlock(t,k,first){
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
   else if(!os.length){
     const r=t.relook?.kinds?.includes(k)&&t.relook;sum=r?'New options coming':'No options yet';
-    h=`<p>${r?(r.why=='dates'?'The trip dates changed, so the old options were cleared. ':'')+'Claude looks up new ones at the next check, within the hour.':esc(claudeLine())}</p>${r?'':`<button class="chkb" data-relook="${k}">Look up options</button>`}`}
+    h=`<p>${r?(r.why=='dates'?'The trip dates changed, so the old options were cleared. ':'')+`Claude looks up new ones ${soon()}.`:esc(claudeLine())}</p>${r?'':`<button class="chkb" data-relook="${k}">Look up options</button>`}`}
   else{
     const half=split&&!p&&(pickOne(t,'flightOut')||pickOne(t,'flightBack'));
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
