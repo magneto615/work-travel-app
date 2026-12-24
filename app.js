@@ -60,7 +60,7 @@ const explain=e=>({
   offline:'The database could not be reached. Check your connection. Supabase also pauses a free database after about a week without use, and Claude can turn it back on.',
   invalid_credentials:'That email and password do not match.',
   email_not_confirmed:'Open the confirmation email first, then sign in.',
-  weak_password:'Use a longer password, at least 12 characters.',
+  weak_password:'Use a longer password, at least 10 characters.',
   signup_disabled:'New accounts are turned off.',
   user_already_exists:'That email already has an account. Sign in instead.',
   over_email_send_rate_limit:'Too many emails were sent. Wait an hour and try again.',
@@ -91,7 +91,7 @@ const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(
 const fail=e=>'This may not have saved. '+(explain(e));
 
 const TOOLS='<button data-out aria-label="Sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg></button>';
-const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>${signup?'Create your account':'Sign in'}</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password${signup?'<small>At least 12 characters</small>':''}<input id="a-pass" type="password" autocomplete="${signup?'new-password':'current-password'}" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">${signup?'Create account':'Sign in'}</button><button type="button" class="txt" data-mode>${signup?'I already have an account':'Create an account'}</button></form>`
+const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>${signup?'Create your account':'Sign in'}</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password${signup?'<small>At least 10 characters</small>':''}<input id="a-pass" type="password" autocomplete="${signup?'new-password':'current-password'}" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">${signup?'Create account':'Sign in'}</button><button type="button" class="txt" data-mode>${signup?'I already have an account':'Create an account'}</button></form>`
   :state=='waiting'?'<p style="padding:24px 0">You are signed in, but this account has no access yet. Tell Claude in your project that you have signed in, then try again.</p><button class="btn" data-retry>Try again</button> <button class="txt" data-out>Sign out</button>'
   :`<p style="padding:24px 0">${esc(state=='loading'?'Loading your trips…':problem)}</p>${state=='blocked'?'<button class="btn" data-retry>Try again</button>':''}`)+'</div>';
 
@@ -503,7 +503,7 @@ addEventListener('hashchange',()=>{armed='';document.activeElement?.blur?.();con
 document.addEventListener('submit',async e=>{
   if(e.target.id!='auth')return;e.preventDefault();
   const email=$('#a-email').value.trim(),password=$('#a-pass').value,err=$('#aerr'),b=e.target.querySelector('.btn');
-  if(signup&&password.length<12){err.textContent=explain({code:'weak_password'});return}
+  if(signup&&password.length<10){err.textContent=explain({code:'weak_password'});return}
   err.textContent='';b.disabled=true;
   try{
     if(signup){await http('/auth/v1/signup?redirect_to='+encodeURIComponent(location.origin+location.pathname),{email,password});
