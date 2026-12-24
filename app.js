@@ -1,0 +1,524 @@
+/* ---------- Storage and sign-in. Trips live in Supabase. The key below is
+   public by design: the database answers only a signed-in account that is on
+   its owner list (see supabase/). ---------- */
+const API='https://bhdzzohjzexevzphoerx.supabase.co',KEY='sb_publishable__IiOfN_NpVjcVkvuK4WpEg_taaqeUlQ';
+const COLS=['trips','options','bookings','days','expenses','reports','settings'];
+const data=Object.fromEntries(COLS.map(c=>[c,{}]));
+let state='loading',problem='',writes=0,loading=false,signup=false;
+const mem=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));v===null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{return null}};
+let session=mem('wt-session'),renewing=null;
+async function http(path,body,token){
+  let r;
+  try{r=await fetch(API+path,{method:'POST',headers:{apikey:KEY,'Content-Type':'application/json',...(token?{Authorization:'Bearer '+token}:{})},body:JSON.stringify(body)})}
+  catch{throw{code:'offline'}}
+  const j=await r.json().catch(()=>null);
+  if(!r.ok)throw{code:r.status==401?'signed_out':r.status>=500?'server':j?.error_code||j?.code||'refused',status:r.status};
+  return j;
+}
+const keep=j=>{session=j?.access_token?{token:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000}:null;mem('wt-session',session)};
+function signOut(){keep(null);people=null;rawContacts=[];cstate='';opened.clear();for(const c of COLS)data[c]={};
+  try{Object.keys(localStorage).filter(k=>k.startsWith('wt:')).forEach(k=>localStorage.removeItem(k))}catch{}
+  state='signin';problem='';location.hash='';render()}
+const renew=()=>renewing??=http('/auth/v1/token?grant_type=refresh_token',{refresh_token:session.refresh}).then(keep,e=>{
+  if(!['offline','server'].includes(e.code)&&e.status!=429){keep(null);state='signin';render();throw{code:'signed_out'}}throw e}).finally(()=>renewing=null);
+async function rpc(name,body={}){
+  if(!session)throw{code:'signed_out'};
+  if(Date.now()>session.until)await renew();
+  try{return await http('/rest/v1/rpc/'+name,body,session.token)}
+  catch(e){if(e.code!='signed_out')throw e;await renew();return http('/rest/v1/rpc/'+name,body,session.token)}
+}
+const store={
+  id:()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4),
+  async save(c,id,v){
+    writes++;
+    try{const d=await rpc('app_save',{p_collection:c,p_id:id,p_data:v});if(data[c])data[c][id]={...d,id};render()}
+    finally{writes++}
+  },
+  async hide(c,id){
+    writes++;
+    try{await rpc('app_hide',{p_collection:c,p_id:id});delete data[c][id];
+      if(c=='trips')for(const k of COLS)for(const[i,v]of Object.entries(data[k]))if(v.tripId==id)delete data[k][i];render()}
+    finally{writes++}
+  },
+  contacts:after=>rpc('app_contacts',{p_after:after}),
+  async load(){
+    if(loading)return;loading=true;const w=writes;
+    try{
+      const r=await rpc('app_load');
+      if(w!=writes&&state=='ready')return;
+      for(const c of COLS)data[c]={};
+      for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id};
+      if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';
+    }catch(e){
+      if(e?.code=='signed_out')state='signin';
+      else{problem=explain(e);if(state!='ready')state='blocked'}
+    }finally{loading=false;render()}
+  }
+};
+const explain=e=>({
+  signed_out:'You are signed out. Sign in and try again.',
+  offline:'The database could not be reached. Check your connection. Supabase also pauses a free database after about a week without use, and Claude can turn it back on.',
+  invalid_credentials:'That email and password do not match.',
+  email_not_confirmed:'Open the confirmation email first, then sign in.',
+  weak_password:'Use a longer password, at least 12 characters.',
+  signup_disabled:'New accounts are turned off.',
+  user_already_exists:'That email already has an account. Sign in instead.',
+  over_email_send_rate_limit:'Too many emails were sent. Wait an hour and try again.',
+  over_request_rate_limit:'Too many tries. Wait a few minutes.',
+  email_address_invalid:'Check the email address.',validation_failed:'Check the email address and password.'
+}[e?.code]||'The database did not answer. Try again in a moment.');
+const list=(c,trip)=>Object.values(data[c]).filter(x=>x.tripId===trip);
+
+/* ---------- Helpers ---------- */
+const $=s=>document.querySelector(s);
+const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const https=u=>/^https:\/\//.test(u||'')?u:'';
+const num=v=>v===''||v==null||isNaN(v)?null:Number(v);
+const cents=n=>Math.round(n*100)/100;
+const usd=n=>n==null?'No price':n.toLocaleString('en-US',{style:'currency',currency:'USD'});
+const iso=d=>d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+const today=()=>iso(new Date());
+const day=s=>{const[y,m,d]=(s||'').split('-').map(Number);return new Date(y,m-1,d)};
+const fmt=(s,o)=>s?day(s).toLocaleDateString('en-US',o):'';
+const short=s=>fmt(s,{weekday:'short',month:'short',day:'numeric'});
+const span=t=>`${short(t.start)} to ${short(t.end)}`;
+const addDays=(s,n)=>{const d=day(s);d.setDate(d.getDate()+n);return iso(d)};
+const gap=(a,b)=>Math.round((Date.UTC(...b.split('-').map((x,i)=>i==1?x-1:+x))-Date.UTC(...a.split('-').map((x,i)=>i==1?x-1:+x)))/864e5);
+const hours=(a,b)=>{if(!a||!b)return 0;const m=x=>{const[h,n]=x.split(':');return h*60+ +n};let d=m(b)-m(a);if(d<0)d+=1440;return cents(d/60)};
+const clock=t=>{if(!t)return'';let[h,m]=t.split(':');h=+h;return(h%12||12)+':'+m+(h<12?' AM':' PM')};
+const plural=(n,w)=>n+' '+w+(n==1?'':'s');
+const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)};
+const fail=e=>'This may not have saved. '+(explain(e));
+
+const TOOLS='<button data-out aria-label="Sign out"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 4h3a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-3M10 16l-4-4 4-4M6 12h10"/></svg></button>';
+const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>${signup?'Create your account':'Sign in'}</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password${signup?'<small>At least 12 characters</small>':''}<input id="a-pass" type="password" autocomplete="${signup?'new-password':'current-password'}" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">${signup?'Create account':'Sign in'}</button><button type="button" class="txt" data-mode>${signup?'I already have an account':'Create an account'}</button></form>`
+  :state=='waiting'?'<p style="padding:24px 0">You are signed in, but this account has no access yet. Tell Claude in your project that you have signed in, then try again.</p><button class="btn" data-retry>Try again</button> <button class="txt" data-out>Sign out</button>'
+  :`<p style="padding:24px 0">${esc(state=='loading'?'Loading your trips…':problem)}</p>${state=='blocked'?'<button class="btn" data-retry>Try again</button>':''}`)+'</div>';
+
+/* ---------- Trip rules ---------- */
+const KINDS={flight:'Flight',hotel:'Hotel',car:'Rental car'};
+const CODES={T1:'Flight',T2:'Transportation (Lyft, cab)',T3:'Rental car',T4:'Hotel',T7:'Gasoline',T9:'Misc travel (Wi-Fi, other)'};
+const KCODE={flight:'T1',hotel:'T4',car:'T3'};
+const DAYK={travel:'Travel',service:'On site',both:'Travel and on site',off:'Personal, not charged'};
+const needs=t=>Object.keys(KINDS).filter(k=>t.needs?.[k]!==false);
+const books=(t,k)=>list('bookings',t.id).filter(b=>!k||b.kind===k).sort((a,b)=>(a.date||'').localeCompare(b.date||''));
+const opts=(t,k)=>list('options',t.id).filter(o=>o.kind===k).sort((a,b)=>(a.order??99)-(b.order??99));
+const picked=(t,k)=>{const o=data.options[t.picks?.[k]];return o&&o.tripId===t.id?o:null};
+// Days on site. What the user entered always wins; blanks are worked out from the flight times, or from the
+// trip dates until a flight is known. Landing by noon, or flying home at 3 PM or later, counts as a work day.
+function siteDays(t){
+  const n=gap(t.start,t.end),g=[n>1?addDays(t.start,1):t.start,n>1?addDays(t.end,-1):t.end];
+  if(t.siteFrom&&t.siteTo)return{from:t.siteFrom,to:t.siteTo,assumed:''};
+  const b=books(t,'flight'),src=b.some(x=>x.arrive||x.leave)?b:[picked(t,'flight')||{}],ok=x=>/^\d{4}-\d\d-\d\dT\d\d:\d\d/.test(x||'')&&x.slice(0,10)>=t.start&&x.slice(0,10)<=t.end;
+  const arr=src.map(x=>x.arrive).filter(ok).sort()[0],lv=src.map(x=>x.leave).filter(ok).sort().at(-1);
+  let from=t.siteFrom||(arr?addDays(arr.slice(0,10),arr.slice(11,16)<='12:00'?0:1):g[0]),to=t.siteTo||(lv?addDays(lv.slice(0,10),lv.slice(11,16)>='15:00'?0:-1):g[1]),by=arr&&!t.siteFrom||lv&&!t.siteTo?'flight times':'trip dates';
+  if(from>to){if(t.siteFrom)to=from;else if(t.siteTo)from=to;else{[from,to]=g;by='trip dates'}}
+  return{from,to,assumed:by};
+}
+const assumedNote=t=>{const a=t.start&&t.end&&siteDays(t).assumed;return a?`Assumed from ${a}`:''};
+function tripDays(t){
+  const out=[];if(!t.start||!t.end)return out;
+  const n=Math.min(gap(t.start,t.end),60),{from,to}=siteDays(t);
+  for(let i=0;i<=n;i++){
+    const date=addDays(t.start,i),d=data.days[t.id+'_'+date]||{};
+    const site=date>=from&&date<=to,edge=i==0||i==n;
+    const kind=d.kind||(site?(edge?'both':'service'):'travel');
+    const svc=hours(d.svcFrom,d.svcTo),out1=hours(d.outFrom,d.outTo),back=hours(d.backFrom,d.backTo);
+    out.push({...d,date,n:i+1,kind,svc,out1,back,trv:out1+back,work:kind=='service'||kind=='both'});
+  }
+  return out;
+}
+const noted=d=>!!(d.done||d.issues||d.settings||d.recs);
+function report(t){
+  const days=tripDays(t),now=today(),time=[],exp=[],miss=[];
+  for(const d of days){
+    if(d.kind=='off')continue;
+    if(d.out1)time.push({date:d.date,desc:'Travel to Customer',from:d.outFrom,to:d.outTo,hours:d.out1});
+    if(d.svc)time.push({date:d.date,desc:`Day ${d.n} - Service`,from:d.svcFrom,to:d.svcTo,hours:d.svc});
+    if(d.back)time.push({date:d.date,desc:'Travel from Customer',from:d.backFrom,to:d.backTo,hours:d.back});
+    if(t.mie){const full=d.work||d.trv>6;
+      exp.push({date:d.date,code:'T5',desc:`Day ${d.n} - Meals and Incidentals`,vendor:'Per Diem',amount:cents(t.mie*(full?1:.75)),perDiem:true,note:full?'Full GSA rate':'75% of GSA rate',day:d.date});}
+  }
+  for(const b of books(t)){
+    const l={date:b.date||t.start,code:KCODE[b.kind],desc:b.title||KINDS[b.kind],vendor:b.vendor||'',amount:b.total,receipt:!!b.receipt,edit:['booking',b.id],note:b.conf?'Confirmation '+b.conf:''};
+    if(b.kind=='hotel'&&t.lodging&&b.nights){const g=cents(t.lodging*b.nights);
+      if(b.total!=null&&g>b.total){l.amount=g;l.desc=`GSA lodging rate, ${plural(b.nights,'night')}`;l.note=`Higher than the hotel bill of ${usd(b.total)}`}}
+    exp.push(l);
+  }
+  for(const e of list('expenses',t.id))exp.push({date:e.date,code:e.code,desc:e.desc,vendor:e.vendor||'',amount:e.amount,receipt:!!e.receipt,edit:['expense',e.id],note:''});
+  exp.sort((a,b)=>(a.date||'').localeCompare(b.date||'')||a.code.localeCompare(b.code));
+  if(!t.so)miss.push('Sales order or project number');
+  if(!t.mie)miss.push('GSA meal rate');
+  if(!t.lodging&&books(t,'hotel').length)miss.push('GSA lodging rate');
+  for(const d of days)if(d.date<=now){
+    if(d.work&&!noted(d))miss.push('Notes for '+short(d.date));
+    if(d.work&&!d.svc)miss.push('Service hours for '+short(d.date));
+    if((d.kind=='travel'||d.kind=='both')&&!d.trv)miss.push('Travel hours for '+short(d.date));
+  }
+  for(const l of exp){if(l.amount==null)miss.push('Amount for '+l.desc);if(!l.perDiem&&!l.receipt)miss.push('Receipt for '+l.desc)}
+  const parts=[],follow=[];
+  for(const d of days){
+    if(d.follow)follow.push(...d.follow.split('\n').map(s=>s.replace(/^[-•\s]+/,'').trim()).filter(Boolean));
+    if(!noted(d))continue;
+    parts.push(fmt(d.date,{month:'long',day:'numeric',year:'numeric'})+(d.title?' — '+d.title:'')+'\n'+[d.done,d.issues&&'Problems found: '+d.issues,d.settings&&'Settings: '+d.settings,d.recs&&'Recommendations: '+d.recs].filter(Boolean).join('\n'));
+  }
+  if(follow.length)parts.push('Follow-up items\n'+follow.map(f=>'- '+f).join('\n'));
+  return{time,exp,miss,notes:parts.join('\n\n'),total:cents(exp.reduce((s,l)=>s+(l.amount||0),0))};
+}
+const frozen=(t,r)=>JSON.stringify({customer:t.customer,contact:t.contact||'',so:t.so||'',time:r.time,expenses:r.exp.map(({edit,day,...l})=>l),notes:r.notes,total:r.total});
+/* ---------- Where a trip stands ---------- */
+const STEPS={new:'New',booking:'Booking',booked:'Booked',trip:'On trip',report:'To submit',done:'Done'};
+const TABS={new:['New',g=>g=='new'],active:['Active',g=>g=='active'],submit:['To submit',g=>g=='submit'],done:['Done',g=>g=='done']};
+// New until the day the user leaves, Active while on the trip, To submit once it is over, Done when the report is submitted.
+const group=t=>({done:'done',report:'submit',trip:'active'})[status(t)]||'new';
+function status(t){
+  const now=today(),rep=data.reports[t.id],ks=needs(t);
+  if(rep?.submitted||t.completed)return'done';
+  if(now>t.end||rep?.body)return'report';
+  if(now>=t.start)return'trip';
+  if(ks.every(k=>books(t,k).length))return'booked';
+  return ks.some(k=>books(t,k).length||opts(t,k).length)?'booking':'new';
+}
+// What happens next: the words, the tab it is on, and whether it is the user's turn.
+function next(t){
+  const now=today(),rep=data.reports[t.id],s=(text,tab,you)=>({text,tab,you});
+  if(rep?.submitted||t.completed)return s(rep?.kinesys?'Report '+rep.kinesys+' submitted':'Done','report');
+  if(rep?.kinesys)return s('Submit '+rep.kinesys+' in Kinesys','report',true);
+  if(rep?.body)return s('Report approved, waiting to be filed','report');
+  if(now>t.end)return s('Review the report','report',true);
+  const open=needs(t).filter(k=>!books(t,k).length),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(' and ');
+  if(now>=t.start){
+    const d=tripDays(t).find(d=>d.date==now);
+    if(d?.work&&!noted(d))return s("Add today's notes",'days',true);
+    if(!open.length)return s(`Day ${d?.n} of ${gap(t.start,t.end)+1}`,'trip');
+  }
+  const choose=open.filter(k=>opts(t,k).length&&!picked(t,k));
+  if(choose.length)return s('Choose a '+names(choose),'bookings',true);
+  if(open.includes('flight')&&picked(t,'flight'))return s('Book your flight','bookings',true);
+  const wait=open.filter(k=>picked(t,k));
+  if(wait.length)return s(names(wait).replace(/^./,c=>c.toUpperCase())+' chosen, waiting for Claude to book','bookings');
+  if(open.length)return s('Waiting for Claude to find options','bookings');
+  const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
+}
+const claudeLine=()=>{const s=data.settings.claude;
+  return s?.auto?`Claude checks this app on a schedule${s.lastCheck?'. Last check: '+new Date(s.lastCheck).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}):''}.`:'Automatic checking is not on yet. Tell Claude in your project and it will pick this up.'};
+
+// Claude looks at the app every hour. This page has no way to call Claude itself, so it only says when that last happened.
+const at=t=>new Date(t).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'});
+const checkBar=()=>{const c=data.settings.claude;return`<div class="chkbar"><span>${c?.auto?'Claude checks every hour.':''}${c?.lastCheck?' Last checked '+esc(at(c.lastCheck)):''}</span></div>`};
+
+/* ---------- Screens, laid out like the Orders app: tabs of cards, then one trip ---------- */
+const icon=d=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
+const route=t=>t.to?`${t.from||'IAD'} to ${t.to}`:t.where||'Location not set yet';
+const pill=s=>`<span class="pill" style="--c:var(--st-${s})">${STEPS[s]}</span>`;
+let tab='active',query='';
+const trips=()=>Object.values(data.trips);
+function firstTab(){tab=['active','new','submit','done'].find(k=>trips().some(t=>TABS[k][1](group(t))))||'new'}
+function items(){
+  const q=query.trim().toLowerCase(),hit=t=>[t.customer,t.where,t.contact,t.so,t.from,t.to,t.ask,data.reports[t.id]?.kinesys].join(' ').toLowerCase().includes(q);
+  const list=trips().filter(t=>q?hit(t):TABS[tab][1](group(t))).sort((a,b)=>(status(a)=='done')-(status(b)=='done')||(status(a)=='done'?b.start.localeCompare(a.start):a.start.localeCompare(b.start)));
+  const you=q?[]:trips().filter(t=>status(t)!='done'&&next(t).you).sort((a,b)=>a.start.localeCompare(b.start));
+  const banner=you.length?`<button class="banner" data-go="t-${esc(you[0].id)}-${next(you[0]).tab}">${icon('M12 8v5M12 16.5v.1M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18')}<span>${you.length==1?`<b>${esc(you[0].customer)}</b>: ${esc(next(you[0]).text)}`:`<b>${you.length} trips</b> need you`}</span><b>Open ›</b></button>`:'';
+  if(!list.length)return banner+`<div class="empty"><h2>${q?'No matches':tab=='new'?'No new trips':tab=='active'?'You are not on a trip':tab=='submit'?'Nothing to submit':'Nothing here yet'}</h2><p>${q?'Try a different search.':tab=='done'?'Trips move here once their report is submitted.':tab=='submit'?'Trips wait here after you get back, until the report is submitted.':tab=='active'?'A trip moves here the day you leave.':'Tap the plus button to add who you are visiting, where, and the dates.'}</p></div>`;
+  return banner+list.map(t=>{const s=status(t),n=next(t),r=s=='new'?null:report(t);
+    return`<button class="card ${n.you?'you':''} ${cur?.id==t.id?'sel':''}" data-go="t-${esc(t.id)}-${n.you?n.tab:'trip'}"><span class="dot ${n.you?'on':''}"></span><span class="cb"><span class="ct"><b>${esc(t.customer)}</b><span>${esc(fmt(t.start,{month:'short',day:'numeric'}))}</span></span><span class="cs">${q||tab=='new'?pill(s):''}<span>${esc(route(t))}</span>${r?.total?`<span>${usd(r.total)}</span>`:''}</span><span class="cm">${esc(n.text)}</span></span></button>`}).join('')+(q?'':checkBar());
+}
+const listView=()=>`<aside class="list"><div class="ctl"><input id="search" type="search" placeholder="Search customer, place, sales order" aria-label="Search trips" value="${esc(query)}"><div class="tabs" role="tablist">${Object.entries(TABS).map(([k,[l,f]])=>{const n=trips().filter(t=>f(group(t))).length;return`<button role="tab" data-tab="${k}" aria-selected="${k==tab}">${l}${n?`<span class="n">${n}</span>`:''}</button>`}).join('')}</div></div><div id="items">${items()}</div></aside>`;
+const st=(h,b='')=>`<div class="st"><h3>${h}</h3>${b}</div>`;
+const inp=(t,f,l,ph,more='')=>`<div class="row"><label for="i-${f}">${l}</label><input class="in" id="i-${f}" data-field="${f}" value="${esc(t[f]??'')}" placeholder="${ph}" autocomplete="off" ${more}></div>`;
+function tripTab(t){
+  const s=status(t),line=(a,b)=>`<div class="row"><small>${a}</small><span style="flex:none;max-width:65%;text-align:end">${b}</span></div>`;
+  return st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
+  st('Dates',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="sec">${line('Leave',esc(short(t.start)))}${line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))}${line('Return',esc(short(t.end)))}</div>`+
+  st('Travel',`<a class="txt" href="#t-${esc(t.id)}-bookings">Open bookings</a>`)+`<div class="sec">${needs(t).map(k=>{const b=books(t,k),p=picked(t,k);return line(KINDS[k],b.length?b.map(x=>esc(x.title)).join('<br>'):p?'Chosen, not booked':opts(t,k).length?'Options ready':'<span class="m">No options yet</span>')}).join('')||'<div class="row">No travel needed</div>'}</div>`+
+  st('GSA rates')+`<div class="sec">${inp(t,'mie','Meals per day','Add rate','inputmode="decimal"')}${inp(t,'lodging','Lodging per night','Add rate','inputmode="decimal"')}</div>`+
+  st('Notes for Claude')+`<div class="sec"><textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea></div>`+
+  (s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
+}
+function kindBlock(t,k){
+  const bs=books(t,k),os=opts(t,k),p=picked(t,k);let h=st(KINDS[k],`<button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another':'Add a booking'}</button>`);
+  for(const b of bs)h+=`<div class="sec p"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
+  if(bs.length)return h;
+  if(!os.length)return h+`<div class="sec p"><p>No options yet.</p><p class="m">${esc(claudeLine())}</p></div>`;
+  for(const o of os){const on=p?.id==o.id,u=https(o.url);
+    h+=`<div class="sec p ${on?'on':''}"><div class="head"><h3>${esc(o.title)}</h3><span class="amt">${usd(num(o.price))}</span></div><p>${esc(o.detail)}</p>${o.priceNote?`<p class="m">${esc(o.priceNote)}</p>`:''}<div class="acts"><button class="btn ${on?'b2':''}" data-pick="${esc(o.id)}" aria-pressed="${on}">${on?'Chosen. Tap to undo':'Choose'}</button>${u?`<a href="${esc(u)}" target="_blank" rel="noopener">${k=='flight'&&on?'Book on United':'View'}</a>`:''}</div></div>`}
+  if(p)h+=k=='flight'?`<div class="sec p"><p>United does not allow Claude to book, so you book this one. Use the United Explorer card for the free checked bag and pick a window seat.</p><button class="btn wide" data-form="booking" data-kind="flight">I booked it</button></div>`
+    :`<div class="sec p"><p>Claude books this on your desktop and shows you the final total before paying.</p><p class="m">${esc(claudeLine())}</p></div>`;
+  return h;
+}
+const bookingsTab=t=>needs(t).map(k=>kindBlock(t,k)).join('')||'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>';
+const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
+  const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
+  return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late?'warn':''}">${noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
+function reportTab(t){
+  const r=report(t),rep=data.reports[t.id],same=rep?.body===frozen(t,r),over=today()>=t.end;
+  let h='';
+  if(rep?.kinesys)h+=`<div class="sec p" style="margin-top:14px"><h3>${rep.submitted?'Submitted':'Filed as a draft'} in Kinesys as ${esc(rep.kinesys)}</h3>${rep.submitted||t.completed?'':'<p style="margin-top:6px">Submit it in Kinesys, then mark this trip done.</p><button class="btn wide" data-complete>I submitted it</button>'}</div>`;
+  else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
+  h+=st('Expenses','<button class="txt" data-form="expense">Add expense</button>')+`<div class="sec">`+
+  (r.exp.length?r.exp.map(l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`).join(''):'<div class="row">Booked travel and per diem meals appear here on their own.</div>')+
+  `<div class="total"><span>Expense total</span><span>${usd(r.total)}</span></div></div>`+
+  st('Hours')+`<div class="sec">${r.time.length?r.time.map(l=>`<div class="row"><span><b>${esc(l.desc)}</b><small>${esc(short(l.date))}, ${clock(l.from)} to ${clock(l.to)}</small></span><span class="amt">${l.hours} h</span></div>`).join(''):'<div class="row">No hours entered yet. Add them on the Days tab.</div>'}</div>${r.time.length?'<p class="m">Kinesys works out overtime and labor charges.</p>':''}`+
+  st('Notes',r.notes?'<button class="txt" data-copy>Copy notes</button>':'')+`<div class="sec p"><p class="notes">${r.notes?esc(r.notes):'Notes from each day are put together here.'}</p></div>`;
+  if(!rep?.kinesys){h+=st('Approve')+`<div class="sec p">`+(r.miss.length?`<p>Still missing:</p><ul>${r.miss.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:'<p>Nothing is missing.</p>');
+    if(!over)h+=`<p class="m" style="margin-top:10px">You can approve from ${esc(short(t.end))}.</p>`;
+    else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.miss.length?`Approve with ${plural(r.miss.length,'item')} missing`:'Approve report'}</button>`;
+    h+='</div>'}
+  return h;
+}
+const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],report:['Report',reportTab]};
+function tripView(t,dt){
+  const n=next(t);
+  return`<div class="dt"><div><h2>${esc(t.customer)}</h2><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">${esc(n.text)}</p></div></div><nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${n.you&&n.tab==k&&k!=dt?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
+}
+/* ---------- Contacts, laid out like the Kinesys phone app: companies with their people inside ---------- */
+let people=null,cstate='',cquery='',climit=60;const opened=new Set();
+async function loadContacts(){
+  if(cstate=='loading')return;cstate='loading';render();
+  try{const all=[];let after='',rows;
+    do{rows=await store.contacts(after);all.push(...rows);after=rows.at(-1)?.id}while(rows.length==300);
+    merge(all.map(r=>({...r.data,id:r.id})));cstate='';
+  }catch(e){cstate=explain(e)}
+  last='';render();
+}
+// Contacts are add-only: what the user adds is kept as separate 'addition' documents, shown on top of the
+// copy from Kinesys. An addition only ever fills a blank; it never replaces or removes anything.
+const CF=[['title','Job title'],['phone','Office phone'],['mobile','Mobile phone'],['email','Email']];
+let rawContacts=[];
+function merge(all){
+  rawContacts=all;const by=new Map(),adds=all.filter(x=>x.addition&&x.status!='done');
+  for(const c of all)if(!c.addition)by.set(c.id,{...c,people:(c.people||[]).map(p=>({...p}))});
+  const solo=[],byName=n=>[...by.values()].find(c=>!c.person&&plain(c.name)==plain(n));
+  const same=(c,a)=>c.people.find(p=>a.pid?p.pid==a.pid:plain(p.name)==plain(a.name));
+  for(const a of adds.filter(a=>a.addition=='person')){
+    let c=by.get(a.companyId)||(a.company&&byName(a.company));
+    if(!c&&a.company)by.set(a.id,c={id:a.id,name:a.company,people:[],waiting:true});
+    const p={name:a.name,waiting:true};for(const[f]of CF)p[f]=a[f]||'';
+    if(c)c.people.push(p);else solo.push({...p,id:a.id,person:true,people:[]});
+  }
+  for(const a of adds.filter(a=>a.addition=='details')){
+    const c=by.get(a.companyId)||byName(a.company)||solo.find(x=>x.id==a.companyId),t=!c?null:c.person||!a.name?c:same(c,a);
+    if(t)for(const[f]of CF)if(a[f]&&!t[f]){t[f]=a[f];t.waiting=true}
+  }
+  people=[...by.values(),...solo].sort((a,b)=>(a.name||'').localeCompare(b.name||''));
+}
+const plain=v=>String(v||'').normalize('NFKD').replace(/[\u0300-\u036f]/g,'').toLowerCase();
+const addr=c=>[c.street,c.street2,[c.city,c.state,c.zip].filter(Boolean).join(', '),c.country].filter(Boolean).join('\n');
+const tel=v=>{const m=/(?:ext\.?|extension|x|#)\s*(\d+)\s*$/i.exec(v||''),n=(m?v.slice(0,m.index):v||'').replace(/[^\d+]/g,'');return /\d{3}/.test(n)?n+(m?';ext='+m[1]:''):''};
+const CI={email:'M3 5h18v14H3zM3 6l9 7 9-7',phone:'M5 3h4l2 5-3 2a16 16 0 0 0 6 6l2-3 5 2v4a2 2 0 0 1-2 2C10 21 3 14 3 5a2 2 0 0 1 2-2Z',mobile:'M7 2h10v20H7zM11 19h2',text:'M3 3h18v14H9l-6 4ZM7 8h10M7 12h7',maps:'M20 10c0 6-8 12-8 12S4 16 4 10a8 8 0 1 1 16 0ZM15 10a3 3 0 1 1-6 0 3 3 0 0 1 6 0'};
+function ways(c){
+  const r=[];if(c.email)r.push(['email','Email',c.email,'mailto:'+encodeURIComponent(c.email)]);
+  if(tel(c.phone))r.push(['phone','Office',c.phone,'tel:'+tel(c.phone)]);
+  if(tel(c.mobile))r.push(['mobile','Mobile',c.mobile,'tel:'+tel(c.mobile)],['text','Text',c.mobile,'sms:'+tel(c.mobile).split(';')[0]]);
+  if(c.street||c.city)r.push(['maps','Address',addr(c),'https://maps.apple.com/?q='+encodeURIComponent(addr(c).replace(/\n/g,', '))]);
+  return r;
+}
+const wayLink=(w,cls,inner,who)=>`<a class="${cls}" href="${esc(w[3])}" aria-label="${esc(w[1]+': '+who)}" ${w[0]=='maps'?'target="_blank" rel="noopener"':''}>${inner}</a>`;
+const wayIcons=c=>{const w=ways(c);return w.length?`<div class="ways">${w.map(x=>wayLink(x,'way',icon(CI[x[0]]),c.name)).join('')}</div>`:''};
+const waitTag=p=>p.waiting?'<small style="color:var(--link)">Not in Kinesys yet</small>':'';
+const fill=(c,i,p)=>CF.some(([f])=>!p[f])?`<button class="txt" data-form="details" data-c="${esc(c)}" data-p="${i}">Add missing details</button>`:'';
+function person(p,key,company){
+  const[cid,pi]=key.split(':');
+  const on=opened.has(key),ini=(p.name||'?').split(/\s+/).filter(Boolean).slice(0,2).map(w=>w[0]).join('').toUpperCase(),sub=[company,p.title].filter(Boolean).join(', '),w=ways(p);
+  return`<article class="person"><button data-person="${esc(key)}" aria-expanded="${on}"><span class="av">${esc(ini)}</span><span class="cb"><b>${esc(p.name)}</b>${sub?`<small>${esc(sub)}</small>`:''}${waitTag(p)}</span>${icon(on?'M6 15l6-6 6 6':'M6 9l6 6 6-6')}</button>${on?`<div class="pd">${wayIcons(p)}${w.map(x=>`<div><small>${x[1]}</small>${wayLink(x,'',esc(x[2]),p.name)}</div>`).join('')||'<p class="m">No phone, email or address recorded.</p>'}${fill(cid,pi??'',p)}</div>`:''}</article>`;
+}
+function contactItems(){
+  if(!people)return`<div class="empty"><p>${cstate=='loading'||!cstate?'Loading your contacts…':esc(cstate)}</p>${cstate&&cstate!='loading'?'<button class="btn" data-recontact style="margin-top:14px">Try again</button>':''}</div>`;
+  if(!people.length)return'<div class="empty"><h2>No contacts yet</h2><p>Your Kinesys contacts will show here once the sync is set up. You can add new ones now with the plus button.</p></div>';
+  const q=plain(cquery).trim(),words=q.split(/\s+/).filter(Boolean),digits=/^[\d\s()+.-]+$/.test(q)&&q.replace(/\D/g,'').length>2?q.replace(/\D/g,''):'';
+  const text=c=>plain([c.name,c.title,c.email,c.phone,c.mobile,c.street,c.city,c.state,c.zip,c.roles].join(' ')),nums=c=>((c.phone||'')+' '+(c.mobile||'')).replace(/[^\d ]/g,'');
+  const hit=(c,more='')=>!q||words.every(w=>(text(c)+' '+more).includes(w))||digits&&nums(c).includes(digits);
+  const found=people.map(c=>c.person?hit(c)&&{c,p:[]}:(()=>{const p=c.people.filter(x=>hit(x,text(c))),own=hit(c);return own||p.length?{c,p:own?c.people:p}:null})()).filter(Boolean);
+  const n=found.reduce((s,g)=>s+(g.c.person?1:Math.max(1,g.p.length)),0);
+  return`<p class="m" style="margin:10px 2px">${plural(n,'contact')}</p>`+(found.slice(0,climit).map(({c,p})=>c.person?person(c,c.id,''):`<article class="co"><div class="head"><div><h3>${esc(c.name)}</h3>${c.city||c.state?`<p class="m">${esc([c.city,c.state].filter(Boolean).join(', '))}</p>`:''}${c.waiting?waitTag(c):''}</div>${c.roles?`<span class="pill" style="--c:var(--link)">${esc(c.roles)}</span>`:''}</div>${wayIcons(c)}${p.map(x=>person(x,c.id+':'+c.people.indexOf(x),'')).join('')}</article>`).join('')||'<div class="empty"><p>No matching contacts. Try a different search.</p></div>')+(found.length>climit?'<button class="btn b2 wide" data-more>Show more</button>':'');
+}
+const contactsView=()=>{const s=data.settings.contacts?.lastSync;return`<div class="ctl one"><input id="csearch" type="search" placeholder="Name, company, phone or address" aria-label="Search contacts" autocomplete="off" value="${esc(cquery)}"></div><main class="w" id="citems">${contactItems()}</main>${s?`<p class="m w">Last synced from Kinesys ${esc(new Date(s).toLocaleString('en-US',{month:'short',day:'numeric',hour:'numeric',minute:'2-digit'}))}</p>`:''}`};
+function dock(){
+  const n=trips().filter(t=>status(t)!='done'&&next(t).you).length,on=location.hash=='#contacts';
+  return`<nav class="dock" aria-label="Pages"><span class="brand">Work Travel</span><button data-go="" ${on?'':'aria-current="page"'}>${icon('M4 8h16v12H4zM9 8V4h6v4M4 13h16')}Travel${n?`<span class="badge" aria-label="${plural(n,'trip')} waiting on you">${n}</span>`:''}</button><button data-go="contacts" ${on?'aria-current="page"':''}>${icon('M9 11a4 4 0 1 0 0-8 4 4 0 0 0 0 8M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2M16 3.5a4 4 0 0 1 0 7M22 21v-2a5 5 0 0 0-4-4.9')}Contacts</button></nav>`;
+}
+document.addEventListener('input',e=>{if(e.target.id=='csearch'){cquery=e.target.value;climit=60;$('#citems').innerHTML=contactItems();last=''}});
+
+let cur=null,armed='',last='',listY=0;
+const typing=()=>document.activeElement?.matches?.('#app input,#app textarea');
+const head=(extra='',title='Travel')=>`<header><button class="back" data-go="" aria-label="Back to trips">${icon('M15 5l-7 7 7 7')}</button><h1>${title}</h1>${extra}</header>`;
+function render(){
+  const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
+  if(typing()&&state=='ready')return;
+  let h=gate();
+  const page=location.hash=='#contacts',refresh=`<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>${TOOLS}`;
+  if(!h&&page){if(!people&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
+  if(!h)h=head(refresh)+(problem?`<p class="m warn" style="padding:8px 16px">${esc('Showing what was loaded earlier. '+problem)}</p>`:'')+
+    `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
+  document.body.classList.toggle('open',!!cur&&state=='ready');
+  if(h!==last){$('#app').innerHTML=last=h}
+}
+document.addEventListener('input',e=>{if(e.target.id=='search'){query=e.target.value;$('#items').innerHTML=items();last=''}});
+document.addEventListener('focusout',()=>setTimeout(()=>{if(!typing())render()},150));
+document.addEventListener('change',async e=>{
+  const el=e.target,f=el.dataset?.field;if(!f||!cur)return;const id=cur.id;let v=el.value.trim();
+  if(f=='mie'||f=='lodging'){v=v.replace(/[$,\s]/g,'');if(v&&!/^\d*\.?\d+$/.test(v)){toast('Enter the rate as a number.');el.focus();return}v=num(v)}
+  try{await store.save('trips',id,{[f]:v});last='';toast('Saved')}catch(x){toast(fail(x));el.focus()}
+});
+
+/* ---------- Forms ---------- */
+const dlg=$('#dlg');let form=null;
+const F={
+ contact:{title:()=>'Add contact',col:'contacts',init:x=>x,fields:[['name','Name','text',{req:1}],['company','Company','text',{sug:'firm',hint:'Pick one you have, or type a new one'}],...CF.map(([k,l])=>[k,l,k=='email'?'email':k=='title'?'text':'tel'])],
+  check:v=>{const c=people?.find(c=>!c.person&&plain(c.name)==plain(v.company));return c?.people.some(p=>plain(p.name)==plain(v.name))?'That person is already listed at '+c.name.replace(/\.$/,'')+'.':''},
+  out:v=>({...v,addition:'person',status:'waiting',companyId:people?.find(c=>!c.person&&plain(c.name)==plain(v.company))?.id||'',addedAt:new Date().toISOString()})},
+ details:{title:x=>x.who||x.company,col:'contacts',init:x=>x,fields:CF.map(([k,l])=>[k,l,k=='email'?'email':k=='title'?'text':'tel',{blank:1}]),
+  check:v=>Object.values(v).some(Boolean)?'':'Fill in at least one detail.',
+  out:(v,x)=>({...v,addition:'details',status:'waiting',companyId:x.co,company:x.company,name:x.who,pid:x.pid,addedAt:new Date().toISOString()})},
+ trip:{title:x=>x.id?'Edit trip':'Add trip',col:'trips',
+  init:x=>({from:'IAD',needFlight:x.needs?.flight!==false,needHotel:x.needs?.hotel!==false,needCar:x.needs?.car!==false,...x}),
+  fields:[['customer','Customer','text',{req:1,hint:'A name and city is enough, such as Acme Cleveland',sug:'firm'}],['contact','Customer contact (optional)','text',{sug:'firmPeople'}],['start','The leave date','range',{req:1,to:'end',label:'Dates'}],['end','The return date','inrange',{req:1}],['needFlight','I need a flight','check'],['needHotel','I need a hotel','check'],['needCar','I need a rental car','check'],['enough','That is all Claude needs. It looks up the address, contact, project and airport, and asks you if more than one fits.','note'],['where','Where','text',{more:1,hint:'City or plant address'}],['siteFrom','First day on site','range',{more:1,to:'siteTo',label:'Days on site',hint:'Leave blank to use the flight times'}],['siteTo','Last day on site','inrange',{more:1}],['ask','Anything Claude should know','area',{more:1}],['so','Sales order or project number','text',{more:1}],['from','From airport','text',{half:1,more:1}],['to','To airport','text',{half:1,more:1}],['mie','GSA meals per day','money',{half:1,more:1}],['lodging','GSA lodging per night','money',{half:1,more:1}]],
+  check:v=>v.end<v.start?'The return date is before the leave date.':gap(v.start,v.end)>60?'Trips can be up to 60 days.':v.siteFrom&&(v.siteFrom<v.start||v.siteFrom>v.end)||v.siteTo&&(v.siteTo<v.start||v.siteTo>v.end)?'The on site days are outside the trip dates.':v.siteFrom&&!v.siteTo?'Choose the last day on site too.':v.siteFrom&&v.siteTo&&v.siteTo<v.siteFrom?'The last day on site is before the first.':'',
+  out:({needFlight,needHotel,needCar,...v},x)=>({...v,companyId:firm(v.customer)?.id||'',from:v.from.toUpperCase(),to:v.to.toUpperCase(),needs:{flight:needFlight,hotel:needHotel,car:needCar},...(x.id?{}:{picks:{},createdAt:new Date().toISOString()})})},
+ booking:{title:x=>(x.id?'Edit ':'Add ')+KINDS[x.kind].toLowerCase()+' booking',col:'bookings',
+  init:x=>{if(x.id)return x;const o=picked(cur,x.kind),n=gap(cur.start,cur.end);return{title:o?.title||'',detail:o?.detail||'',total:num(o?.price),date:cur.start,vendor:{flight:'United Airlines',hotel:'Capital One Travel',car:'Hertz'}[x.kind],nights:n||1,arrive:o?.arrive||'',leave:o?.leave||'',...x}},
+  fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
+ expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
+  fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
+ day:{title:x=>short(x.date),col:'days',init:x=>({...x,kind:tripDays(cur).find(d=>d.date==x.date)?.kind}),
+  fields:[['kind','Type of day','select',{of:DAYK}],['outFrom','Travel to customer, start','time',{half:1}],['outTo','End','time',{half:1}],['svcFrom','Service, start','time',{half:1}],['svcTo','End','time',{half:1}],['backFrom','Travel from customer, start','time',{half:1}],['backTo','End','time',{half:1}],['tz','Enter both ends of a trip in the same time zone.','note'],['title','Short title for the day','text',{hint:'Such as Commissioning, or Startup and training'}],['done','What did you do?','area'],['issues','Problems found and how you fixed them','area'],['settings','Settings or logins you set up','area'],['recs','Recommendations','area'],['follow','Follow-up items','area',{hint:'One on each line'}]],
+  check:v=>[['outFrom','outTo'],['svcFrom','svcTo'],['backFrom','backTo']].some(([a,b])=>!v[a]!=!v[b])?'Enter both a start and an end time.':'',out:v=>v}
+};
+// Suggestions while typing: companies for the customer, their people for the contact. Any other name is still fine.
+const firms=()=>(people||[]).filter(c=>!c.person),firm=n=>n&&firms().find(c=>plain(c.name)==plain(n).trim());
+const SUG={
+ firm:()=>firms().map(c=>({v:c.name,sub:[c.city,c.state].filter(Boolean).join(', '),fill:{where:addr(c).replace(/\n/g,', ')}})),
+ firmPeople:()=>{const c=firm($('#f-customer').value);return c?c.people.map(p=>({v:p.name,sub:p.title||''})):firms().flatMap(c=>c.people.map(p=>({v:p.name,sub:c.name,fill:{customer:c.name,where:addr(c).replace(/\n/g,', ')}})))}};
+let filled={};
+function suggest(el){
+  const kind=el.dataset.sug,box=el.parentElement.querySelector('.sugs'),ws=plain(el.value).split(/\s+/).filter(Boolean),all=SUG[kind]();
+  const small=kind=='firmPeople'&&!!firm($('#f-customer').value);
+  let hits=ws.length||small?all.filter(s=>{const t=plain(s.v+' '+s.sub);return ws.every(w=>t.includes(w))}):[];
+  if(ws.length)hits.sort((a,b)=>plain(b.v).startsWith(ws[0])-plain(a.v).startsWith(ws[0]));
+  if(hits.length==1&&hits[0].v==el.value)hits=[];
+  box.hits=hits.slice(0,6);
+  box.innerHTML=box.hits.map((s,i)=>`<button type="button" data-hit="${i}"><b>${esc(s.v)}</b>${s.sub?`<small>${esc(s.sub)}</small>`:''}</button>`).join('');
+}
+function takeHit(b){
+  const box=b.closest('.sugs'),s=box.hits[b.dataset.hit],el=box.parentElement.querySelector('input');el.value=s.v;
+  // A picked company fills the place, unless the user typed something else there.
+  for(const k in s.fill||{}){const f=$('#f-'+k);if(f&&(k=='customer'||!f.value||f.value==filled[k]))f.value=filled[k]=s.fill[k]}
+  box.innerHTML='';mem(dkey(form),raw());
+}
+// One field for a stretch of days: tap the first day, then the last. The two dates live in hidden inputs, so saving and drafts work as before.
+const pad=n=>String(n).padStart(2,'0');
+function rangeField(n,o,v){
+  return`<div class="range" data-a="${n}" data-b="${o.to}"><span class="rl" id="l-${n}">${esc(o.label)}</span><input type="hidden" id="f-${n}" name="${n}" value="${esc(v[n]??'')}"><input type="hidden" id="f-${o.to}" name="${o.to}" value="${esc(v[o.to]??'')}"><button type="button" class="rbtn" data-range aria-expanded="false" aria-describedby="l-${n}">${rangeText(v[n],v[o.to])}</button><div class="cal" hidden></div></div>`;
+}
+const rangeText=(a,b)=>a&&b?esc(a==b?short(a):short(a)+' to '+short(b)):a?esc(short(a))+' to …':'<span class="m">Choose dates</span>';
+function drawCal(r,move=0){
+  const A=$('#f-'+r.dataset.a),B=$('#f-'+r.dataset.b),cal=r.querySelector('.cal'),a=A.value,b=B.value;
+  if(!r.dataset.m||!r.classList.contains('open')){const s=a||(r.dataset.a=='siteFrom'&&$('#f-start').value)||today();r.dataset.m=s.slice(0,7)}
+  let[y,m]=r.dataset.m.split('-').map(Number);const d0=new Date(y,m-1+move,1);y=d0.getFullYear();m=d0.getMonth()+1;r.dataset.m=y+'-'+pad(m);r.classList.add('open');
+  const n=new Date(y,m,0).getDate(),t=today(),leg=r.dataset.a=='start'?['the day you leave','the day you return']:['your first day on site','your last day on site'];
+  cal.innerHTML=`<div class="cm1"><button type="button" data-month="-1" aria-label="Previous month">${icon('M15 5l-7 7 7 7')}</button><b aria-live="polite">${d0.toLocaleDateString('en-US',{month:'long',year:'numeric'})}</b><button type="button" data-month="1" aria-label="Next month">${icon('M9 5l7 7-7 7')}</button></div><div class="days">${'SMTWTFS'.split('').map(x=>`<i aria-hidden="true">${x}</i>`).join('')}${'<span></span>'.repeat(d0.getDay())}${Array.from({length:n},(_,i)=>{const d=r.dataset.m+'-'+pad(i+1),end=d==a||d==b;
+    return`<button type="button" data-day="${d}" class="${end?'end':a&&b&&d>a&&d<b?'mid':''} ${d==t?'now':''}" aria-pressed="${end}" aria-label="${esc(fmt(d,{weekday:'long',month:'long',day:'numeric'}))}">${i+1}</button>`}).join('')}</div><p class="m">Tap ${a&&!b?leg[1]:leg[0]}.${a&&r.dataset.a!='start'?' <button type="button" class="txt" data-norange>Clear dates</button>':''}</p>`;
+  cal.hidden=false;r.querySelector('.rbtn').innerHTML=rangeText(a,b);r.querySelector('.rbtn').setAttribute('aria-expanded','true');
+}
+function shutCal(r){r.classList.remove('open');r.querySelector('.cal').hidden=true;const b=r.querySelector('.rbtn');b.innerHTML=rangeText($('#f-'+r.dataset.a).value,$('#f-'+r.dataset.b).value);b.setAttribute('aria-expanded','false')}
+function tapDay(r,d){
+  const A=$('#f-'+r.dataset.a),B=$('#f-'+r.dataset.b);
+  if(!A.value||B.value||d<A.value){A.value=d;B.value='';drawCal(r);r.querySelector(`[data-day="${d}"]`).focus()}
+  else{B.value=d;shutCal(r);r.querySelector('.rbtn').focus()}
+  mem(dkey(form),raw());
+}
+const dkey=f=>`wt:${f.type}:${f.trip||''}:${f.x.id||f.x.date||f.x.kind||(f.x.co?f.x.co+f.x.who:'new')}`;
+const fieldsOf=f=>F[f.type].fields.filter(([n,,,o])=>(!o?.only||o.only==f.x.kind)&&!(o?.blank&&f.x.has.includes(n)));
+function openForm(type,x,vals){
+  filled={};const f=form={type,x,trip:['trip','contact','details'].includes(type)?'':cur.id},S=F[type],draft=vals||mem(dkey(f)),v={...S.init(x),...draft};
+  const one=([n,l,ty,o={}])=>{
+    const a=`id="f-${n}" name="${n}"`,lab=esc(l)+(o.hint?`<small>${esc(o.hint)}</small>`:''),val=v[n]??'';
+    if(ty=='note')return`<p class="m">${lab}</p>`;
+    if(ty=='inrange')return'';if(ty=='range')return rangeField(n,o,v);
+    if(ty=='check')return`<label class="chk"><input type="checkbox" ${a} ${val?'checked':''}>${lab}</label>`;
+    const c=ty=='area'?`<textarea ${a}>${esc(val)}</textarea>`:ty=='select'?`<select ${a}>${Object.entries(o.of).map(([k,t])=>`<option value="${k}" ${k==val?'selected':''}>${esc(t)}</option>`).join('')}</select>`:`<input ${a} ${ty=='money'?'type="text" inputmode="decimal"':ty=='int'?'type="text" inputmode="numeric"':`type="${ty}"`} value="${esc(val)}" ${n=='from'||n=='to'?'maxlength="3" autocapitalize="characters"':''} autocomplete="off" ${o.sug?`data-sug="${o.sug}"`:''}>`;
+    return o.sug?`<div class="sug"><label for="f-${n}">${lab}</label>${c}<div class="sugs"></div></div>`:`<label class="${o.half?'half':''}">${lab}${c}</label>`};
+  dlg.innerHTML=`<form novalidate><div class="top"><h2>${esc(S.title(x))}</h2><button type="button" class="txt" data-close>Close</button></div>${draft?'<p>Your unsaved changes are back. <button type="button" class="txt" data-discard>Discard them</button></p>':''}${(all=>{const more=all.filter(f=>f[3]?.more);return all.filter(f=>!f[3]?.more).map(one).join('')+(more.length?`<details ${x.id?'open':''}><summary>More details (optional)</summary><div>${more.map(one).join('')}</div></details>`:'')})(fieldsOf(f))}<p class="warn" id="err" role="alert"></p><button class="btn" id="save">Save</button>${x.id&&type!='day'?`<button type="button" class="txt warn" data-del>Delete this ${type}</button>`:''}</form>`;
+  if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
+}
+const raw=()=>Object.fromEntries(fieldsOf(form).filter(f=>f[2]!='note').map(([n,,ty])=>{const e=$('#f-'+n);return[n,ty=='check'?e.checked:e.value.trim()]}));
+function closeForm(saved){if(saved)mem(dkey(form),null);else if(mem(dkey(form)))toast('Your unsaved changes are kept for next time.');form=null;armed='';dlg.close()}
+dlg.addEventListener('cancel',e=>{e.preventDefault();closeForm()});
+dlg.addEventListener('input',e=>{mem(dkey(form),raw());if(e.target.dataset.sug)suggest(e.target)});
+dlg.addEventListener('focusin',e=>{if(!e.target.matches('input,textarea,select'))return;for(const b of dlg.querySelectorAll('.sugs'))if(b.parentElement!=e.target.parentElement)b.innerHTML='';if(e.target.dataset.sug)suggest(e.target)});
+dlg.addEventListener('submit',async e=>{
+  e.preventDefault();const f=form,S=F[f.type],v=raw(),err=$('#err'),need=n=>{const e=$('#f-'+n),d=e.closest('details');if(d)d.open=true;(e.type=='hidden'?e.closest('.range').querySelector('.rbtn'):e).focus()};err.textContent='';
+  for(const[n,l,ty,o]of fieldsOf(f)){
+    if(o?.req&&!v[n]){err.textContent=l+' is needed.';need(n);return}
+    if(ty=='money'||ty=='int'){const x=v[n].replace(/[$,\s]/g,'');if(x&&!(ty=='int'?/^\d+$/:/^\d*\.?\d+$/).test(x)){err.textContent=l+' should be a number.';need(n);return}v[n]=num(x)}
+  }
+  const bad=S.check?.(v);if(bad){err.textContent=bad;return}
+  const b=$('#save');b.disabled=true;b.textContent='Saving…';
+  try{
+    const out=S.out(v,f.x),isDay=f.type=='day',id=isDay?f.trip+'_'+f.x.date:f.x.id||(f.newId??=store.id());
+    if(f.x.id)await store.save(S.col,id,out);
+    else await store.save(S.col,id,{id,...out,...(f.trip?{tripId:f.trip}:{}),...(isDay?{date:f.x.date}:{}),...(f.type=='booking'?{kind:f.x.kind}:{})});
+    if(S.col=='contacts'){merge([...rawContacts,{id,...out}]);last='';render()}
+    closeForm(true);toast('Saved');if(f.type=='trip'&&!f.x.id){tab=group(data.trips[id]);location.hash='t-'+id;last='';render()}
+  }catch(e){err.textContent=fail(e);b.disabled=false;b.textContent='Save'}
+});
+async function remove(){
+  const f=form;await store.hide(F[f.type].col,f.x.id);closeForm(true);if(f.type=='trip')location.hash='';toast('Deleted');
+}
+
+/* ---------- Taps ---------- */
+document.addEventListener('click',async e=>{
+  const b=e.target.closest('button');if(!b)return;const d=b.dataset;
+  if(armed=='approve'&&!('approve'in d)){armed='';render()}
+  try{
+    if('go'in d){if(!cur)listY=scrollY;location.hash=d.go}
+    else if(d.tab){tab=d.tab;query='';render();scrollTo(0,0)}
+    else if('refresh'in d){b.disabled=true;await store.load();if(location.hash=='#contacts')await loadContacts();b.disabled=false;toast(problem||'Up to date')}
+    else if(d.person){opened.has(d.person)?opened.delete(d.person):opened.add(d.person);$('#citems').innerHTML=contactItems();last=''}
+    else if('more'in d){climit+=60;$('#citems').innerHTML=contactItems();last=''}
+    else if('recontact'in d)await loadContacts();
+    else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
+    else if(d.form=='contact')openForm('contact',{});
+    else if(d.form=='details'){const c=people.find(x=>x.id==d.c),p=d.p===''?c:c.people[d.p];openForm('details',{co:c.id,company:c.person?'':c.name,who:p==c&&!c.person?'':p.name,pid:p.pid||'',has:CF.map(f=>f[0]).filter(f=>p[f])})}
+    else if(d.form=='trip'&&!people&&!cstate){b.disabled=true;await loadContacts();$('[data-form=trip]')?.removeAttribute('disabled');openForm('trip',d.id?{...data.trips[d.id],id:d.id}:{})}
+    else if(d.form){const c=F[d.form].col;openForm(d.form,d.form=='day'?{...data.days[cur.id+'_'+d.date],date:d.date}:d.id?{...data[c][d.id],id:d.id}:d.kind?{kind:d.kind}:{})}
+    else if(d.hit)takeHit(b);
+    else if('range'in d){const r=b.closest('.range');r.classList.contains('open')?shutCal(r):drawCal(r)}
+    else if(d.month){const r=b.closest('.range');drawCal(r,+d.month);r.querySelector(`[data-month="${d.month}"]`).focus()}
+    else if(d.day)tapDay(b.closest('.range'),d.day);
+    else if('norange'in d){const r=b.closest('.range');$('#f-'+r.dataset.a).value=$('#f-'+r.dataset.b).value='';mem(dkey(form),raw());shutCal(r)}
+    else if('close'in d)closeForm();
+    else if('discard'in d){mem(dkey(form),null);openForm(form.type,form.x)}
+    else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
+    else if(d.pick){const o=data.options[d.pick];b.disabled=true;await store.save('trips',cur.id,{picks:{...cur.picks,[o.kind]:cur.picks?.[o.kind]==o.id?null:o.id}})}
+    else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
+    else if('out'in d)signOut();
+    else if('mode'in d){signup=!signup;render()}
+    else if('retry'in d){state='loading';render();await store.load()}
+    else if('copy'in d){await navigator.clipboard.writeText(report(cur).notes);toast('Notes copied')}
+  }catch(x){b.disabled=false;last='';render();toast('copy'in d?'Could not copy. Select the notes text instead.':fail(x))}
+});
+addEventListener('hashchange',()=>{armed='';document.activeElement?.blur?.();const id=cur?.id;render();if(cur?.id!=id)scrollTo(0,cur?0:listY)});
+
+document.addEventListener('submit',async e=>{
+  if(e.target.id!='auth')return;e.preventDefault();
+  const email=$('#a-email').value.trim(),password=$('#a-pass').value,err=$('#aerr'),b=e.target.querySelector('.btn');
+  if(signup&&password.length<12){err.textContent=explain({code:'weak_password'});return}
+  err.textContent='';b.disabled=true;
+  try{
+    if(signup){await http('/auth/v1/signup?redirect_to='+encodeURIComponent(location.origin+location.pathname),{email,password});
+      signup=false;render();$('#aerr').textContent='Check your email and tap the confirmation link, then sign in here.'}
+    else{keep(await http('/auth/v1/token?grant_type=password',{email,password}));state='loading';render();await store.load()}
+  }catch(x){err.textContent=explain(x);b.disabled=false}
+});
+
+/* ---------- Start ---------- */
+if(/(access_token|error)=/.test(location.hash)){
+  const ok=location.hash.includes('access_token=');history.replaceState(null,'',location.pathname);
+  toast(ok?'Email confirmed. Sign in now.':'That link has expired. Sign in, or create the account again.');
+}
+state=session?'loading':'signin';render();
+if(session)store.load();
+const again=()=>{if(['ready','blocked'].includes(state)&&!document.hidden&&session)store.load()};
+document.addEventListener('visibilitychange',again);setInterval(again,60000);
+if('serviceWorker'in navigator&&location.protocol=='https:')navigator.serviceWorker.register('sw.js').catch(()=>{});

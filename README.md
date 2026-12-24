@@ -1,0 +1,7 @@
+# Work travel
+
+A phone app for planning work trips: trips, travel options, daily hours and notes, and a service report to review.
+
+- Static files, served by GitHub Pages. No build step.
+- Data lives in Supabase and is never stored in this repository. The publishable key in `app.js` is meant to be public. Database rules let in only a signed-in account on the owner list.
+- Database setup is in `supabase/migrations`.
