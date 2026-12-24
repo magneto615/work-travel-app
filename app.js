@@ -224,7 +224,7 @@ const checkText=()=>{const c=data.settings.claude,p=askProblem();return checking
 const checkBar=()=>`<div class="chkbar"><span>${esc(checkText())}</span></div>`;
 
 /* ---------- Settings and notifications ---------- */
-const NOTICES={options:['Travel options are ready','When flights, hotels or cars are in the app'],question:['Claude has a question','When a trip is waiting on your answer'],booked:['Booking added','When Claude adds a booking to a trip'],leave:['Leaving tomorrow','9 AM Eastern, the day before a trip'],notes:["Today's work notes",'7 PM at the trip, on work days without notes'],fuel:['Fill the tank','About 2 hours before the rental car goes back'],report:['Trip report to review','9 AM Eastern, the day after you get home']};
+const NOTICES={options:['Travel options are ready','When flights, hotels or cars are in the app'],question:['Claude has a question','When a trip is waiting on your answer'],missing:['Something may be missing','When Claude spots a gap or a change in your bookings or email'],booked:['Booking added','When Claude adds a booking to a trip'],leave:['Leaving tomorrow','9 AM Eastern, the day before a trip'],notes:["Today's work notes",'7 PM at the trip, on work days without notes'],fuel:['Fill the tank','About 2 hours before the rental car goes back'],report:['Trip report to review','9 AM Eastern, the day after you get home']};
 const canPush=()=>'serviceWorker'in navigator&&'PushManager'in window&&'Notification'in window;
 async function lookDevice(){
   let d;
@@ -290,11 +290,36 @@ function claudeNotes(t){
   const now=all.filter(n=>!old(n)),was=all.filter(old);
   return st('From Claude')+now.map(one).join('')+(was.length?`<details class="was"><summary>Earlier (${was.length})</summary>${was.map(one).join('')}</details>`:'');
 }
+// The checklist ticks itself from what is in the app. Only the rows without a link are ticked by hand (trips.checks),
+// and the user's own rows are in trips.todos.
+function checklist(t){
+  const s=group(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
+  const auto=(a,done,text,sub,tab)=>a.push({done:!!done,text,sub,tab}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
+  const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
+  for(const k of needs(t))auto(go,books(t,k).length,KINDS[k],how(k),'bookings');
+  if(nights&&!needs(t).includes('hotel')){if(books(t,'hotel').length)auto(go,1,'Hotel',how('hotel'),'bookings');else hand(go,'hotel','Hotel','You are booking this yourself')}
+  auto(go,t.so,'Sales order or project number',t.so||'Needed for the service report','trip');
+  if(asks(t).length)auto(go,0,'Answer Claude',plural(asks(t).length,'question')+' above','trip');
+  if(needs(t).includes('flight')||books(t,'flight').length)hand(go,'checkin','Check in for your flight','Opens 24 hours before it leaves');
+  const work=tripDays(t).filter(d=>d.work),n=work.filter(noted).length;
+  if(work.length)auto(on,n==work.length,'Work notes for each day',`${n} of ${plural(work.length,'day')}`,'days');
+  if(needs(t).includes('car')||books(t,'car').length)hand(on,'fuel','Fill the tank','Before the rental car goes back');
+  const bills=r.exp.filter(l=>!l.perDiem),have=bills.filter(l=>l.receipt).length;
+  auto(after,bills.length&&have==bills.length,'Receipts',bills.length?`${have} of ${bills.length} saved`:'None yet','report');
+  auto(after,rep?.body,'Approve the report','','report');
+  auto(after,rep?.submitted||t.completed,'Submit it in Kinesys',rep?.kinesys||'','report');
+  const row=x=>{const i=`<i class="tick ${x.done?'on':''}">${x.done?icon('M5 12.5l4.5 4.5L19 7.5'):''}</i><span><b>${esc(x.text)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>`;
+    return x.key||x.own?`<div class="ck ${x.done?'done':''}"><button role="checkbox" aria-checked="${x.done}" ${x.own?`data-todo="${esc(x.own)}"`:`data-ck="${x.key}"`}>${i}</button>${x.own?`<button class="x" data-untodo="${esc(x.own)}" aria-label="Delete ${esc(x.text)}">${icon('M6 6l12 12M18 6L6 18')}</button>`:''}</div>`
+      :x.tab=='trip'?`<div class="ck ${x.done?'done':''}"><div>${i}</div></div>`:`<div class="ck ${x.done?'done':''}"><button data-go="t-${esc(t.id)}-${x.tab}">${i}${icon('M9 6l6 6-6 6')}</button></div>`};
+  const own=(t.todos||[]).map(x=>({...x,own:x.id})),all=[...go,...on,...after,...own],now=s=='new'?go:s=='active'?on:after;
+  const part=(k,name,a)=>a.length?fold(t.id+'ck'+k,a==now&&a.some(x=>!x.done),name,`${a.filter(x=>x.done).length} of ${a.length} done`,a.map(row).join(''),(a.every(x=>x.done)?'ok ':'')+'sec cks'):'';
+  return st('Checklist',`<span class="m">${all.filter(x=>x.done).length} of ${all.length} done</span>`)+`<div class="folds">${part('go','Before you go',go)}${part('on','On the trip',on)}${part('after','After you get back',after)}</div>`+
+    `<div class="sec cks">${own.map(row).join('')}<div class="own"><textarea id="n-todo" data-draft="todo${esc(t.id)}" rows="1" aria-label="New checklist item" placeholder="Add your own item">${esc(drafts['todo'+t.id]||'')}</textarea><button class="chkb" data-addtodo>Add</button></div></div>`;
+}
 function tripTab(t){
   const s=status(t),line=(a,b)=>`<div class="row"><small>${a}</small><span style="flex:none;max-width:65%;text-align:end">${b}</span></div>`;
-  return claudeNotes(t)+st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
+  return claudeNotes(t)+checklist(t)+st('Customer')+`<div class="sec">${inp(t,'contact','Contact','Add contact')}${inp(t,'so','Sales order or project','Add number')}<div class="row"><small>Where</small><span style="flex:1;text-align:end">${t.where?`<a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener" style="color:var(--link)">${esc(t.where)}</a>`:'<span class="m">Claude will find it</span>'}</span></div></div>`+
   st('Dates',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="sec">${line('Leave',esc(short(t.start)))}${line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))}${line('Return',esc(short(t.end)))}</div>`+
-  st('Travel',`<a class="txt" href="#t-${esc(t.id)}-bookings">Open bookings</a>`)+`<div class="sec">${needs(t).map(k=>{const b=books(t,k),p=picked(t,k);return line(KINDS[k],b.length?b.map(x=>esc(x.title)).join('<br>'):p?'Chosen, not booked':opts(t,k).length?'Options ready':'<span class="m">No options yet</span>')}).join('')||'<div class="row">No travel needed</div>'}</div>`+
   st('GSA rates')+`<div class="sec">${inp(t,'mie','Meals per day','Add rate','inputmode="decimal"')}${inp(t,'lodging','Lodging per night','Add rate','inputmode="decimal"')}</div>`+
   st('Notes for Claude')+`<div class="sec"><textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea></div>`+
   (s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
@@ -320,13 +345,26 @@ function flightLegs(t){
     (out&&back?`<div class="total"><span>Round trip total${f?.est?'<small>Estimate. Check it on United before you book</small>':f?'':'<small>Not checked for this pair yet</small>'}</span><span>${f?usd(num(f.price)):'See United'}</span></div>`:'')+
     (t.fareNote||link?`<p class="m">${esc(t.fareNote||'')} ${link?`<a class="txt" href="${esc(link)}" target="_blank" rel="noopener">See on United</a>`:''}</p>`:'');
 }
+// A Google Flights page with these exact flights chosen; its Continue button hands them to United. United has no public
+// link of its own for that. The page address is a small protobuf message: trip type, then each flight. A leg with a stop
+// needs o.segs = [{from,to,date,no}], one per flight; without it there is no link.
+function flightLink(t,out,back){
+  const num7=n=>{const o=[];do{o.push(n&127|(n>127?128:0));n>>=7}while(n);return o},enc=s=>[...new TextEncoder().encode(s)];
+  const f=(id,v)=>typeof v=='number'?[...num7(id<<3),...num7(v)]:(b=>[...num7(id<<3|2),...num7(b.length),...b])(typeof v=='string'?enc(v):v);
+  const leg=(o,a,b)=>{const m=/^([A-Z0-9]{2}) ?(\d{1,4})$/,d=(o.depart||'').slice(0,10),segs=o.segs||(m.test(o.title)&&/^nonstop/i.test(o.detail||'')?[{from:a,to:b,date:d,no:o.title}]:[]);
+    if(!d||!segs.length||segs.some(s=>!m.test(s.no)||!/^[A-Z]{3}$/.test(s.from)||!/^[A-Z]{3}$/.test(s.to)))return null;
+    return f(3,[...f(2,d),...segs.flatMap(s=>{const[,al,no]=m.exec(s.no);return f(4,[...f(1,s.from),...f(2,s.date),...f(3,s.to),...f(5,al),...f(6,no)])}),...f(13,[...f(1,1),...f(2,segs[0].from)]),...f(14,[...f(1,1),...f(2,segs.at(-1).to)])])};
+  const a=leg(out,t.from||'IAD',t.to||''),b=leg(back,t.to||'',t.from||'IAD');if(!a||!b)return'';
+  const bytes=[...f(1,28),...f(2,2),...a,...b,...f(8,1),...f(9,1),...f(14,1),...f(16,[8,...Array(9).fill(255),1]),...f(19,1)];
+  return'https://www.google.com/travel/flights/booking?tfs='+btoa(String.fromCharCode(...bytes)).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'')+'&hl=en&curr=USD';
+}
 function carPlan(t){
   const c=t.carPlan;if(!c)return'';const w=s=>s?esc(dayOf(s)+', '+hm(s)):'Not set';
   return`<div class="plan">${c.place?`<p><b>${esc(c.place)}</b></p>`:''}<p><small>Pick up</small>${w(c.pick)}</p><p><small>Return</small>${w(c.drop)}</p>${c.note?`<p class="m">${esc(c.note)}</p>`:''}</div>`;
 }
 function kindBlock(t,k,first){
   const bs=books(t,k),os=opts(t,k),p=picked(t,k),split=k=='flight'&&os.some(o=>o.leg);let h='',sum;
-  for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
+  for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}${b.emailed?'. Confirmed by email':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
   else if(!os.length){
     const r=t.relook?.kinds?.includes(k)&&t.relook;sum=r?'New options coming':'No options yet';
@@ -336,7 +374,7 @@ function kindBlock(t,k,first){
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
     if(split)h=flightLegs(t);
     else h=(k=='car'?carPlan(t):'')+`<div class="olist">${os.map(o=>optRow(o,p?.id==o.id,esc(o.title),esc([o.detail,o.priceNote].filter(Boolean).join('. ')),usd(num(o.price)))).join('')}</div>`;
-    if(p)h+=k=='flight'?`<p>United does not allow Claude to book, so you book this one. Use the United Explorer card for the free checked bag and pick window seats.</p><button class="btn wide" data-form="booking" data-kind="flight">I booked it</button>`
+    if(p)h+=k=='flight'?(u=>`<p>${u?'This opens Google Flights with your flights chosen. Tap Continue next to United and pay there. ':''}United does not allow Claude to book, so you book this one. Take regular Economy, not Basic, use the United Explorer card for the free checked bag, and pick window seats.</p>${u?`<a class="btn wide" href="${esc(u)}" target="_blank" rel="noopener">Book with United</a>`:''}<p class="m">Claude adds the booking here once the confirmation email arrives.</p><button class="chkb" data-form="booking" data-kind="flight">I booked it</button>`)(split?flightLink(t,pickOne(t,'flightOut'),pickOne(t,'flightBack')):'')
       :`<p>Claude books this on your desktop and shows you the final total before paying.</p>`;
   }
   return fold(t.id+k,first,KINDS[k],sum,h+`<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">${bs.length?'Add another booking':'Add a booking yourself'}</button>${!bs.length&&os.length?`<button class="txt" data-delall="${k}">Delete all options</button>`:''}</div>`,(bs.length||p?'ok ':'')+'sec');
@@ -591,6 +629,11 @@ document.addEventListener('click',async e=>{
     else if('del'in d){if(armed!='del'){armed='del';b.textContent=form.type=='trip'?'Tap again to delete the trip and everything in it':'Tap again to delete'}else{b.disabled=true;await remove()}}
     else if(d.ans||d.sendans){const id=d.ans||d.sendans,v=d.ans?data.notes[id].options[d.i]:$('#n-'+id).value.trim();if(!v){toast('Type an answer first.');return}
       document.activeElement?.blur?.();b.disabled=true;await store.save('notes',id,{answer:String(v).slice(0,2000),answeredAt:new Date().toISOString()});delete drafts[id];toast('Answer saved')}
+    else if(d.ck){b.disabled=true;await store.save('trips',cur.id,{checks:{...cur.checks,[d.ck]:!cur.checks?.[d.ck]}})}
+    else if(d.todo){b.disabled=true;await store.save('trips',cur.id,{todos:cur.todos.map(x=>x.id==d.todo?{...x,done:!x.done}:x)})}
+    else if(d.untodo){b.disabled=true;await store.save('trips',cur.id,{todos:cur.todos.filter(x=>x.id!=d.untodo)})}
+    else if('addtodo'in d){const t=cur,k='todo'+t.id,v=$('#n-todo').value.trim().slice(0,200);if(!v){toast('Type an item first.');return}
+      document.activeElement?.blur?.();b.disabled=true;await store.save('trips',t.id,{todos:[...(t.todos||[]),{id:Date.now().toString(36),text:v,done:false}]});delete drafts[k];last='';render()}
     else if(d.reans){b.disabled=true;await store.save('notes',d.reans,{answer:''})}
     else if(d.seen){b.disabled=true;await store.save('notes',d.seen,{seen:true})}
     else if(d.delopt||d.delall){
