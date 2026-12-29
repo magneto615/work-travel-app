@@ -1,0 +1,336 @@
+"""The go-between that runs on the work computer.
+
+Every run asks the travel app what was confirmed there, does exactly that, and stops:
+  1. create a Draft service report in the ERP and send its number back
+  2. copy a trip's photos into <photo folder>\\<report number>\\
+It only connects outward. It never lists, reads or sends server files, and never changes, submits or deletes a report.
+
+    python job.py setup --erp <address> --folder <photo folder> [--api <address>]   make this computer's key, print its hash
+    python job.py login     sign in to the ERP (the person does this; only the session cookie is saved)
+    python job.py check     show what works, change nothing
+    python job.py run       one run (the scheduled task does this)
+"""
+import argparse
+import getpass
+import hashlib
+import json
+import logging
+import logging.handlers
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+import requests
+
+HOME = os.environ.get("WORKPC_HOME") or os.path.expanduser("~")
+DIR = os.path.join(HOME, ".worktravel")
+CONF, STATE, LOCK, LOG = (os.path.join(DIR, n) for n in ("config.json", "state.json", "lock", "job.log"))
+SESSION = os.path.join(HOME, ".kinesys", "session.json")  # shared with the report helper
+API = "https://bhdzzohjzexevzphoerx.supabase.co/functions/v1/work-pc"
+NUMBER = re.compile(r"SR \d{2}-\d{3,5}")
+NAME = re.compile(r"\d{4}-\d\d-\d\d \d{6}( [A-Za-z0-9_-]{1,8})?\.jpg")
+TRIES = 5
+log = logging.getLogger("job")
+
+
+class SignedOut(Exception):
+    pass
+
+
+class Problem(Exception):
+    """Something the person should read in the app."""
+
+
+def private(path):
+    if os.name != "nt":
+        os.chmod(path, 0o700 if os.path.isdir(path) else 0o600)
+        return
+    rights = "(OI)(CI)(F)" if os.path.isdir(path) else "(F)"
+    subprocess.run(["icacls", path, "/inheritance:r", "/grant:r", f"{os.environ['USERNAME']}:{rights}"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=True)
+
+
+def load(path, default=None):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except FileNotFoundError:
+        return default
+
+
+def store(path, value):
+    new = path + ".new"
+    with open(new, "w", encoding="utf-8") as f:
+        json.dump(value, f)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(new, path)
+
+
+# ---------------------------------------------------------------- the ERP: one page to read, one form to send
+
+class Erp:
+    def __init__(self, base):
+        self.base = base
+        saved = load(SESSION)
+        if not saved or saved.get("base") != base:
+            raise SignedOut()
+        self.saved = saved
+        self.s = requests.Session()
+        self.s.trust_env = False
+        for c in saved["cookies"]:
+            self.s.cookies.set(c["name"], c["value"], domain=c["domain"], path=c["path"])
+
+    def get(self, path):
+        r = self.s.get(self.base + path, timeout=30, allow_redirects=False)
+        if r.is_redirect:
+            if "/login" in r.headers.get("Location", ""):
+                raise SignedOut()
+            raise Problem("Kinesys sent an unexpected answer.")
+        r.raise_for_status()
+        return r.text
+
+    def alive(self):
+        self.get("/expenses")
+        cookies = [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path} for c in self.s.cookies]
+        if cookies != self.saved["cookies"]:  # the ERP renewed the session
+            self.saved["cookies"] = cookies
+            store(SESSION, self.saved)
+            private(SESSION)
+
+    def create(self):
+        """Create an empty Draft service report. Returns its id."""
+        page = self.get("/expenses/new")
+        token = re.search(r'name="csrf_token"\s+value="([^"]+)"', page)
+        if not token or not re.search(r'name="kind"', page) or not re.search(r'value="service"', page):
+            raise Problem("The New report page in Kinesys has changed. Nothing was created.")
+        r = self.s.post(self.base + "/expenses/new", data={"csrf_token": token[1], "kind": "service"}, timeout=60, allow_redirects=False)
+        to = r.headers.get("Location", "")
+        if "/login" in to:
+            raise SignedOut()
+        made = re.search(r"/expenses/(\d+)/?$", urlsplit(to).path)
+        if not r.is_redirect or not made:
+            raise RuntimeError("no new report in the answer (%s)" % r.status_code)
+        return int(made[1])
+
+    def number(self, rid):
+        head = re.search(r"<h1[^>]*>(.*?)</h1>", self.get("/expenses/%d" % rid), re.S)
+        m = head and NUMBER.search(re.sub(r"<[^>]+>|\s+", " ", head[1]))
+        if not m:
+            raise Problem("A Draft was created, but its number could not be read.")
+        return m[0]
+
+
+# ---------------------------------------------------------------- the app
+
+class App:
+    def __init__(self, conf):
+        self.url, self.key = conf["api"], conf["key"]
+
+    def ask(self, action, **more):
+        r = requests.post(self.url, json={"action": action, **more}, headers={"x-pc-token": self.key}, timeout=60, allow_redirects=False)
+        r.raise_for_status()
+        return r.json()
+
+
+def do_report(app, erp, state, job):
+    """At most one Draft for each confirmation: what was started is written down before the ERP is asked."""
+    trip, was = job["tripId"], state["reports"].get(job["tripId"])
+    if not was or ("id" not in was and was["askedAt"] != job["askedAt"]):
+        state["reports"][trip] = was = {"askedAt": job["askedAt"]}
+        store(STATE, state)
+        try:
+            was["id"] = erp.create()
+        except (SignedOut, Problem, requests.ConnectTimeout):  # certain that nothing was created
+            del state["reports"][trip]
+            store(STATE, state)
+            raise
+        store(STATE, state)
+        log.info("created report id %s", was["id"])
+    elif "id" not in was:
+        raise Problem("Kinesys did not answer, so the Draft may or may not exist. Look in Kinesys before you try again.")
+    if "number" not in was:
+        was["number"] = erp.number(was["id"])
+        store(STATE, state)
+    app.ask("report", tripId=trip, number=was["number"], id=was["id"])
+    log.info("%s sent to the app", was["number"])
+
+
+def do_photos(app, conf, job):
+    number, root, sent, error = job["number"], conf["folder"], [], None
+    if not NUMBER.fullmatch(number):
+        raise Problem("The report number does not look right.")
+    if not os.path.isdir(root):
+        raise ConnectionError("photo folder not reachable")
+    folder = os.path.join(root, number)
+    host = urlsplit(conf["api"]).netloc
+    try:
+        for f in job["files"]:
+            if not NAME.fullmatch(f["name"]) or not f.get("url") or urlsplit(f["url"]).netloc != host or urlsplit(f["url"]).scheme != urlsplit(conf["api"]).scheme:
+                error = "One photo could not be read from the app."
+                continue
+            path = os.path.join(folder, f["name"])
+            r = requests.get(f["url"], timeout=120, allow_redirects=False)
+            r.raise_for_status()
+            if len(r.content) != f["size"] or r.content[:2] != b"\xff\xd8":
+                error = "One photo did not arrive complete."
+                continue
+            os.makedirs(folder, exist_ok=True)
+            if os.path.exists(path):  # copied earlier, or a different file that must not be replaced
+                with open(path, "rb") as old:
+                    if old.read() != r.content:
+                        error = "A different file named %s is already in the folder." % f["name"]
+                        continue
+            else:
+                part = path + ".part"
+                with open(part, "wb") as out:
+                    out.write(r.content)
+                    out.flush()
+                    os.fsync(out.fileno())
+                os.rename(part, path)
+            sent.append(f["id"])
+    finally:
+        if sent:
+            app.ask("photos", tripId=job["tripId"], sent=sent)
+            log.info("%d photos copied to %s", len(sent), number)
+    if error:
+        raise Problem(error)
+
+
+def one_run():
+    conf, state = load(CONF), load(STATE) or {}
+    state.setdefault("reports", {})
+    state.setdefault("tries", {})
+    app, erp = App(conf), None
+    try:
+        erp = Erp(conf["erp"])
+        if time.time() - state.get("alive", 0) > 1200:
+            erp.alive()
+            state["alive"] = time.time()
+            store(STATE, state)
+    except SignedOut:
+        erp = None
+        state["alive"] = 0
+    except (requests.RequestException, Problem) as e:
+        log.warning("ERP: %s", type(e).__name__)
+    jobs = app.ask("jobs", signedIn=erp is not None)
+    for kind, job in [("report", j) for j in jobs["reports"]] + [("photos", j) for j in jobs["photos"]]:
+        key = kind + " " + job["tripId"]
+        try:
+            if kind == "report":
+                if not erp:
+                    continue  # stays asked for; the app says to sign in
+                do_report(app, erp, state, job)
+            else:
+                do_photos(app, conf, job)
+            state["tries"].pop(key, None)
+        except SignedOut:
+            state["alive"], erp = 0, None
+        except Problem as e:
+            log.warning("%s: %s", key, e)
+            state["tries"].pop(key, None)
+            app.ask(kind, tripId=job["tripId"], error=str(e))
+        except Exception as e:  # no answer, or the drive is away: try again next time, then say so
+            log.warning("%s: %s", key, type(e).__name__)
+            n = state["tries"][key] = state["tries"].get(key, 0) + 1
+            if n >= TRIES:
+                state["tries"].pop(key)
+                app.ask(kind, tripId=job["tripId"], error="Kinesys or its answer could not be reached. Look in Kinesys before you try again."
+                        if kind == "report" else "The photo folder or the photos could not be reached.")
+        store(STATE, state)
+
+
+def locked():
+    f = open(LOCK, "a+")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return f
+    except OSError:
+        return None
+
+
+# ---------------------------------------------------------------- commands
+
+def setup(a):
+    os.makedirs(DIR, exist_ok=True)
+    private(DIR)
+    conf = load(CONF) or {"key": secrets.token_hex(32)}
+    conf.update(erp=a.erp.rstrip("/"), folder=a.folder, api=a.api)
+    store(CONF, conf)
+    private(CONF)
+    print("Saved. Hash of this computer's key (not secret):")
+    print(hashlib.sha256(conf["key"].encode()).hexdigest())
+
+
+def login():
+    base = load(CONF)["erp"]
+    s = requests.Session()
+    s.trust_env = False
+    page = s.get(base + "/login", timeout=15)
+    token = re.search(r'name="csrf_token"\s+value="([^"]+)"', page.text)
+    if not token:
+        sys.exit("The sign-in page could not be read.")
+    user = input("Kinesys user name: ").strip()
+    s.post(base + "/login", data={"csrf_token": token[1], "username": user, "password": getpass.getpass("Kinesys password (hidden while you type): ")}, timeout=15)
+    if s.get(base + "/expenses", timeout=15, allow_redirects=False).status_code != 200:
+        sys.exit("That did not work. Check the name and password, then run this again. Nothing was saved.")
+    os.makedirs(os.path.dirname(SESSION), exist_ok=True)
+    store(SESSION, {"base": base, "user": user, "cookies": [{"name": c.name, "value": c.value, "domain": c.domain, "path": c.path} for c in s.cookies]})
+    private(SESSION)
+    print("Signed in. You can close this window.")
+
+
+def check():
+    conf = load(CONF)
+    print("photo folder:", "ok" if os.path.isdir(conf["folder"]) else "NOT REACHABLE")
+    try:
+        Erp(conf["erp"]).get("/expenses")
+        print("ERP: signed in")
+    except SignedOut:
+        print("ERP: NOT SIGNED IN (run: python job.py login)")
+    except requests.RequestException as e:
+        print("ERP: NOT REACHABLE", type(e).__name__)
+    r = requests.post(conf["api"], json={"action": "check"}, headers={"x-pc-token": conf["key"]}, timeout=30)
+    print("app:", {400: "ok", 404: "ok", 401: "key not accepted yet"}.get(r.status_code, r.status_code))
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    q = sub.add_parser("setup")
+    q.add_argument("--erp", required=True)
+    q.add_argument("--folder", required=True)
+    q.add_argument("--api", default=API)
+    for n in ("login", "check", "run"):
+        sub.add_parser(n)
+    a = p.parse_args()
+    if a.cmd == "setup":
+        return setup(a)
+    if a.cmd in ("login", "check"):
+        return {"login": login, "check": check}[a.cmd]()
+    h = logging.handlers.RotatingFileHandler(LOG, maxBytes=200000, backupCount=1, encoding="utf-8")
+    h.setFormatter(logging.Formatter("%(asctime)s %(message)s"))
+    log.addHandler(h)
+    log.setLevel(logging.INFO)
+    lock = locked()
+    if not lock:
+        return
+    try:
+        one_run()
+    except Exception as e:
+        log.warning("run: %s", type(e).__name__)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()
