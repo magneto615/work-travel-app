@@ -7,3 +7,4 @@ A phone app for planning work trips: trips, travel options, daily hours and note
 - Data lives in Supabase and is never stored in this repository. The publishable key in `app.js` is meant to be public. Database rules let in only a signed-in account on the owner list.
 - Database setup is in `supabase/migrations`.
 - `supabase/functions/app-hook` sends phone notifications and starts Claude's check. Only the database can call it, and its keys are kept in the database and the function's settings.
+- `supabase/functions/work-pc` is the go-between for a computer that can reach the company server. That computer asks for confirmed work and connects outward only. Its key is made on that computer; the database keeps only a hash.

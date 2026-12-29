@@ -514,11 +514,32 @@ const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),fi
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
   const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
   return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late||unsent()[t.id+'_'+d.date]?'warn':''}">${unsent()[t.id+'_'+d.date]?'Not sent yet':noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
+// The work computer creates the Draft in Kinesys and copies photos to the server, each only after a confirmation here.
+const pc=()=>data.settings.workpc,pcLine=()=>Date.now()-new Date(pc().lastSeen)>9e5?`Your work computer was last online ${at(pc().lastSeen)}. This runs when it is back.`:pc().signedIn===false?'Your work computer needs you to sign in to Kinesys again.':'Your work computer does this, usually within a few minutes.';
+const box=(title,line,more='')=>`<div class="sec p step"><b>${title}</b>${line?`<p class="m">${line}</p>`:''}${more}</div>`;
+function srBox(t){
+  if(t.sr?.no)return box('Service report '+esc(t.sr.no),data.reports[t.id]?.kinesys?'':'It is a Draft in Kinesys. Claude fills it in after you approve the report here.');
+  if(!pc())return'';
+  if(t.srError)return box('The service report was not started',esc(t.srError),'<button class="btn b2 wide" data-srask>Try again</button>');
+  if(t.srAsk)return box('Starting the service report',esc(pcLine()),'<button class="txt" data-srstop>Stop</button>');
+  return box('No service report yet','This creates a Draft in Kinesys, so the report gets its number.',`<button class="btn b2 wide" data-srask>${armed=='sr'?'Tap again to create the Draft':'Start service report'}</button>`);
+}
+function serverBox(t,saved){
+  if(!pc()||!saved.length)return'';
+  const left=saved.filter(p=>!p.onServer),due=left.filter(p=>t.photoAsk&&p.addedAt<=t.photoAsk),n=plural(left.length,'photo');
+  if(!left.length)return box(`${saved.length>1?`All ${saved.length} photos are`:'The photo is'} on the server`,`In the folder ${esc(t.sr?.no||'')}.`);
+  if(!t.sr?.no)return box('Send photos to the server','The folder is named after the service report, so start that first.',`<button class="btn b2 wide" data-go="t-${esc(t.id)}-report">Go to the report</button>`);
+  if(t.photoError)return box('The photos were not all copied',esc(t.photoError),'<button class="btn b2 wide" data-sendserver>Try again</button>');
+  if(due.length)return box(`Copying ${plural(due.length,'photo')} to the server`,esc(pcLine()));
+  if(today()<t.end)return box('Send photos to the server',`Opens ${esc(short(t.end))}, your last day.`);
+  return box(`${n} not on the server`,`They go to the folder ${esc(t.sr.no)}.`,`<button class="btn b2 wide" data-sendserver>${armed=='server'?`Tap again to send ${n}`:`Send ${n} to the server`}</button>`);
+}
 function reportTab(t){
   const r=report(t),rep=data.reports[t.id],same=rep?.body===frozen(t,r),over=today()>=t.end;
   let h='';
   if(rep?.kinesys)h+=`<div class="sec p" style="margin-top:14px"><h3>${rep.submitted?'Submitted':'Filed as a draft'} in Kinesys as ${esc(rep.kinesys)}</h3>${rep.submitted||t.completed?'':'<p style="margin-top:6px">Submit it in Kinesys, then mark this trip done.</p><button class="btn wide" data-complete>I submitted it</button>'}</div>`;
   else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
+  h+=srBox(t);
   const row=l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`;
   const meals=r.exp.filter(l=>l.code=='T5'),rest=r.exp.filter(l=>l.code!='T5'),part=meals.filter(l=>l.amount<cents(t.mie)).length;
   if(!rep?.kinesys){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.fix.length?`<p>Still missing. Tap one to fill it in.</p><div class="fixes">${r.fix.map(m=>`<div class="fix"><button class="row" ${m.at}><span><b>${esc(m.text)}</b>${m.sub?`<small>${esc(m.sub)}</small>`:''}</span>${m.got?'':icon('M9 6l6 6-6 6')}</button>${m.got?`<button class="chkb" data-got="${esc(m.got)}" aria-label="I have the receipt for ${esc(m.text)}">I have it</button>`:''}</div>`).join('')}</div>`:'<p>Nothing is missing.</p>');
@@ -615,7 +636,7 @@ function photosTab(t){
   return`<label class="btn wide pick2">Add photos<input type="file" accept="image/*" multiple data-photos></label>`+
     (readying?`<p class="m mid2">Getting ${plural(readying,'photo')} ready…</p>`:w?`<div class="sec p wait"><b>${uploading?`Uploading, ${w} to go`:`${plural(w,'photo')} not uploaded yet`}</b><p class="m">${uploading?'Keep the app open until this is done.':stuck||'They upload when the app is open and has a signal.'}</p>${uploading?'':'<button class="chkb" data-sendpics>Try now</button>'}</div>`:'')+
     (all.length?days.map(d=>st(esc(short(d)))+`<div class="pics">${all.filter(p=>p.date==d).map(p=>{const u=p.url||links[p.id]?.t;return`<button data-pic="${esc(p.id)}" aria-label="Photo, ${esc(taken(p))}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:''}${p.url?`<i>${icon('M12 19V6M6 12l6-6 6 6')}</i>`:''}</button>`}).join('')}</div>`).join('')+
-      (saved?`<button class="btn b2 wide" data-zip>Download all ${saved>1?saved:''}</button>`:'')+`<p class="m mid2">${plural(all.length,'photo')}, ${mb<10?mb.toFixed(1):Math.round(mb)} MB</p>`
+      serverBox(t,list('photos',t.id))+(saved?`<button class="btn b2 wide" data-zip>Download all ${saved>1?saved:''}</button>`:'')+`<p class="m mid2">${plural(all.length,'photo')}, ${mb<10?mb.toFixed(1):Math.round(mb)} MB</p>`
       :'<div class="empty"><p>Photos you add are private and stay with this trip. They are sorted by the day they were taken.</p></div>');
 }
 const pdlg=document.createElement('dialog');pdlg.id='pic';document.body.append(pdlg);pdlg.addEventListener('close',()=>{shown='';if(pdlg.big)URL.revokeObjectURL(pdlg.big);pdlg.big='';pdlg.innerHTML=''});
@@ -628,10 +649,10 @@ async function showPic(id){
     if(!b||shown!=id)return;if(pdlg.big)URL.revokeObjectURL(pdlg.big);pdlg.big=URL.createObjectURL(b);pdlg.querySelector('img').src=pdlg.big}catch{if(shown==id)toast('The full picture needs a signal.')}
 }
 async function deletePic(id){
-  const t=cur,all=pics(t),i=all.findIndex(p=>p.id==id),near=(all[i+1]||all[i-1])?.id;
+  const t=cur,all=pics(t),there=data.photos[id]?.onServer,i=all.findIndex(p=>p.id==id),near=(all[i+1]||all[i-1])?.id;
   if(waiting.some(p=>p.id==id)){if(uploading){toast('Wait until the upload is done.');return}await queue('readwrite',s=>s.delete(id));waiting=waiting.filter(p=>p.id!=id)}
   if(data.photos[id]){await files(BUCKET,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[`${t.id}/${id}.jpg`,`${t.id}/${id}.t.jpg`]})});await store.hide('photos',id)}
-  last='';render();near?showPic(near):pdlg.close();toast('Photo deleted');
+  last='';render();near?showPic(near):pdlg.close();toast(there?'Deleted here. The copy on the server stays.':'Photo deleted');
 }
 // One zip file with a folder for the trip. Names start with the date and time, so they sort in order.
 const crcs=Uint32Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^n>>>1:n>>>1;return n});
@@ -890,7 +911,7 @@ function jump(to){
 }
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;const d=b.dataset;
-  if(armed=='approve'&&!('approve'in d)||armed=='cancel'&&!('cancelyes'in d||'copyconf'in d)){armed='';render()}
+  if(armed=='approve'&&!('approve'in d)||armed=='cancel'&&!('cancelyes'in d||'copyconf'in d)||armed=='sr'&&!('srask'in d)||armed=='server'&&!('sendserver'in d)){armed='';render()}
   try{
     if('go'in d){if(!cur)listY=scrollY;location.hash=d.go}
     else if(d.tab){tab=d.tab;query='';render();scrollTo(0,0)}
@@ -899,7 +920,7 @@ document.addEventListener('click',async e=>{
     else if('more'in d){climit+=60;$('#citems').innerHTML=contactItems();last=''}
     else if('recontact'in d)await loadContacts();
     else if('cancel'in d){armed='cancel';render();$('#cancel')?.scrollIntoView({block:'center',behavior:'smooth'})}
-    else if('cancelyes'in d){b.disabled=true;await store.save('trips',cur.id,{cancelled:new Date().toISOString(),completed:true,cancelDone:null,byClaude:null,confirm:null,relook:null,booked:null});armed='';tab='done';last='';render();scrollTo(0,0);toast('Trip cancelled')}
+    else if('cancelyes'in d){b.disabled=true;await store.save('trips',cur.id,{cancelled:new Date().toISOString(),completed:true,cancelDone:null,srAsk:null,photoAsk:null,byClaude:null,confirm:null,relook:null,booked:null});armed='';tab='done';last='';render();scrollTo(0,0);toast('Trip cancelled')}
     else if('cancelno'in d);
     else if('uncancel'in d){const t=cur,gone=books(t).filter(x=>t.cancelDone?.[x.id]);b.disabled=true;
       // Bookings that really were cancelled don't come back with the trip.
@@ -910,6 +931,9 @@ document.addEventListener('click',async e=>{
     else if('picclose'in d)pdlg.close();
     else if(d.picdel){if(armed!='pic'){armed='pic';b.textContent='Tap again to delete'}else{armed='';b.disabled=true;try{await deletePic(d.picdel)}finally{b.disabled=false}}}
     else if('sendpics'in d){stuck='';sendPhotos();render()}
+    else if('srask'in d){if(!cur.srError&&armed!='sr'){armed='sr';render()}else{armed='';b.disabled=true;await store.save('trips',cur.id,{srAsk:new Date().toISOString(),srError:null})}}
+    else if('srstop'in d){b.disabled=true;await store.save('trips',cur.id,{srAsk:null})}
+    else if('sendserver'in d){if(!cur.photoError&&armed!='server'){armed='server';render()}else{armed='';b.disabled=true;await store.save('trips',cur.id,{photoAsk:new Date().toISOString(),photoError:null})}}
     else if('zip'in d){const was=b.textContent;b.disabled=true;try{await downloadAll(cur,b);toast('Photos downloaded')}catch{toast('The download stopped. Check your connection and try again.')}finally{b.disabled=false;b.textContent=was;last='';render()}}
     else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
     else if(d.form=='contact')openForm('contact',{});
