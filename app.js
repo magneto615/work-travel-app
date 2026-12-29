@@ -217,12 +217,15 @@ function fixes(t,days,exp){
 const frozen=(t,r)=>JSON.stringify({customer:t.customer,contact:t.contact||'',so:t.so||'',time:r.time,expenses:r.exp.map(({edit,day,...l})=>l),notes:r.notes,total:r.total});
 /* ---------- Where a trip stands ---------- */
 const STEPS={new:'New',booking:'Booking',booked:'Booked',trip:'On trip',report:'To submit',done:'Done',cancelled:'Cancelled'};
-const TABS={new:['New',g=>g=='new'],active:['Active',g=>g=='active'],submit:['To submit',g=>g=='submit'],done:['Done',g=>g=='done']};
-// New until the day the user leaves, Active while on the trip, To submit once it is over, Done when the report is submitted.
-const group=t=>({done:'done',report:'submit',trip:'active'})[status(t)]||'new';
+const TABS={new:['New',g=>g=='new'],active:['Active',g=>g=='active'],submit:['To submit',g=>g=='submit'],done:['Done',g=>g=='done'],cancelled:['Cancelled',g=>g=='cancelled']};
+// New until the trip has a service report, Active until it is over, To submit until the report is submitted, then Done.
+// A cancelled trip can be archived, which takes it off the list. Settings shows the archived ones.
+const srNo=t=>t.sr?.no||data.reports[t.id]?.kinesys||'';
+const group=t=>t.archived?'archived':t.cancelled?'cancelled':status(t)=='done'?'done':!srNo(t)?'new':today()>t.end?'submit':'active';
+const phase=t=>({done:'done',report:'submit',trip:'active'})[status(t)]||'new'; // before, during or after the trip
 function status(t){
   const now=today(),rep=data.reports[t.id],ks=needs(t);
-  if(rep?.submitted||t.completed)return'done';
+  if(rep?.submitted||t.completed||t.sr?.done)return'done';
   if(now>t.end||rep?.body)return'report';
   if(now>=t.start)return'trip';
   if(ks.every(k=>books(t,k).length))return'booked';
@@ -236,8 +239,8 @@ const stillBooked=t=>books(t).filter(b=>!t.cancelDone?.[b.id]);
 // Everything that waits on the user, most urgent first.
 function waits(t){
   const now=today(),rep=data.reports[t.id],out=[],s=(text,tab,jump)=>out.push({text,tab,jump,you:true}),q=asks(t).length;
-  if(t.cancelled){const l=stillBooked(t);if(l.length)s('Still booked: '+[...new Set(l.map(b=>KINDS[b.kind].toLowerCase()))].join(', ').replace(/, ([^,]*)$/,' and $1'),'trip');return out}
-  if(rep?.submitted||t.completed)return out;
+  if(t.cancelled){const l=t.archived?[]:stillBooked(t);if(l.length)s('Still booked: '+[...new Set(l.map(b=>KINDS[b.kind].toLowerCase()))].join(', ').replace(/, ([^,]*)$/,' and $1'),'trip');return out}
+  if(status(t)=='done')return out;
   const ask=()=>q&&s(q==1?'Claude has a question':`Claude has ${q} questions`,'trip','ask');
   if(rep?.kinesys){s('Submit '+rep.kinesys+' in Kinesys','report');ask();return out}
   if(rep?.body){ask();return out}
@@ -255,8 +258,8 @@ function waits(t){
 // Where the trip stands when nothing waits on the user.
 function calm(t){
   const now=today(),rep=data.reports[t.id],s=(text,tab,you)=>({text,tab,you});
-  if(t.cancelled)return s('Cancelled','trip');
-  if(rep?.submitted||t.completed)return s(rep?.kinesys?'Report '+rep.kinesys+' submitted':'Done','report');
+  if(t.cancelled)return s(t.archived?'Archived':'Cancelled','trip');
+  if(status(t)=='done')return s(srNo(t)?`Report ${srNo(t)} ${(t.sr?.done&&t.sr.status||'submitted').toLowerCase()}`:'Done','report');
   if(rep?.body)return s('Report approved, waiting to be filed','report');
   const need=needs(t).filter(k=>!books(t,k).length),look=need.filter(k=>said(t,k)),open=need.filter(k=>!said(t,k)),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1');
   if(now>=t.start){
@@ -315,26 +318,28 @@ function settingsView(){
     none:'<div class="row"><span><b>Not available in this browser</b></span></div>'}[device]||'';
   return`<main class="w set">${st('Notifications')}<div class="sec">${phone}${Object.entries(NOTICES).map(([k,[t,d]])=>`<label class="row"><span><b>${t}</b><small>${d}</small></span><input type="checkbox" role="switch" class="sw" data-notice="${k}" ${n[k]===false?'':'checked'}></label>`).join('')}</div>`+
     st('Claude')+`<div class="sec"><div class="row"><span><b>${c?.auto?'Checks this app every hour':'Automatic checking is off'}</b><small>${esc(checkText())}</small></span>${checkBtn()}</div></div>`+
+    (a=>a.length?st('Archived trips')+`<div class="sec">${a.map(t=>`<button class="row" data-go="t-${esc(t.id)}-trip"><span><b>${esc(t.customer)}</b><small>${esc(span(t))}</small></span>${icon('M9 6l6 6-6 6')}</button>`).join('')}</div>`:'')(trips().filter(t=>t.archived).sort((a,b)=>b.start.localeCompare(a.start)))+
     st('Account')+`<div class="sec"><div class="row"><span><b>Signed in</b>${session?.email?`<small>${esc(session.email)}</small>`:''}</span><button class="txt" data-out>Sign out</button></div></div></main>`;
 }
 
 /* ---------- Screens, laid out like the Orders app: tabs of cards, then one trip ---------- */
 const icon=d=>`<svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="${d}"/></svg>`;
-const route=t=>t.to?`${t.from||'IAD'} to ${t.to}`:t.where||'Location not set yet';
+const route=t=>t.to?`${t.from||'IAD'} to ${t.to}`:t.where||(t.source=='erp'?srNo(t):'Location not set yet');
 const pill=s=>`<span class="pill" style="--c:var(--st-${s})">${STEPS[s]}</span>`;
 let tab='active',query='';
 const trips=()=>Object.values(data.trips);
 function firstTab(){tab=['active','new','submit','done'].find(k=>trips().some(t=>TABS[k][1](group(t))))||'new'}
 function items(){
-  const q=query.trim().toLowerCase(),hit=t=>[t.customer,t.where,t.contact,t.so,t.from,t.to,t.ask,data.reports[t.id]?.kinesys].join(' ').toLowerCase().includes(q);
-  const list=trips().filter(t=>q?hit(t):TABS[tab][1](group(t))).sort((a,b)=>(status(a)=='done')-(status(b)=='done')||(status(a)=='done'?b.start.localeCompare(a.start):a.start.localeCompare(b.start)));
+  const q=query.trim().toLowerCase(),hit=t=>[t.customer,t.where,t.contact,t.so,t.from,t.to,t.ask,srNo(t)].join(' ').toLowerCase().includes(q);
+  if(tab=='cancelled'&&!trips().some(t=>group(t)=='cancelled'))tab='done';
+  const list=trips().filter(t=>q?!t.archived&&hit(t):TABS[tab][1](group(t))).sort((a,b)=>(status(a)=='done')-(status(b)=='done')||(status(a)=='done'?b.start.localeCompare(a.start):a.start.localeCompare(b.start)));
   const you=q?[]:trips().filter(t=>(t.cancelled||status(t)!='done')&&next(t).you).sort((a,b)=>a.start.localeCompare(b.start));
   const banner=you.length?`<button class="banner" data-go="t-${esc(you[0].id)}-${next(you[0]).tab}">${icon('M12 8v5M12 16.5v.1M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18')}<span>${you.length==1?`<b>${esc(you[0].customer)}</b>: ${esc(next(you[0]).text)}`:`<b>${you.length} trips</b> need you`}</span><b>Open ›</b></button>`:'';
-  if(!list.length)return banner+`<div class="empty"><h2>${q?'No matches':tab=='new'?'No new trips':tab=='active'?'You are not on a trip':tab=='submit'?'Nothing to submit':'Nothing here yet'}</h2><p>${q?'Try a different search.':tab=='done'?'Trips move here once their report is submitted, or when you cancel them.':tab=='submit'?'Trips wait here after you get back, until the report is submitted.':tab=='active'?'A trip moves here the day you leave.':'Tap the plus button to add who you are visiting, where, and the dates.'}</p></div>`;
+  if(!list.length)return banner+`<div class="empty"><h2>${q?'No matches':tab=='new'?'No new trips':tab=='active'?'No active trips':tab=='submit'?'Nothing to submit':'Nothing here yet'}</h2><p>${q?'Try a different search.':tab=='done'?'Trips move here once their report is submitted.':tab=='submit'?'Trips with a service report wait here after you get back, until the report is submitted.':tab=='active'?'A trip moves here once it has a service report in Kinesys.':'Tap the plus button to add who you are visiting, where, and the dates.'}</p></div>`;
   return banner+list.map(t=>{const s=status(t),n=next(t),r=s=='new'||t.cancelled?null:report(t);
-    return`<button class="card ${n.you?'you':''} ${cur?.id==t.id?'sel':''}" data-go="t-${esc(t.id)}-${n.you?n.tab:'trip'}"><span class="dot ${n.you?'on':''}"></span><span class="cb"><span class="ct"><b>${esc(t.customer)}</b><span>${esc(fmt(t.start,{month:'short',day:'numeric'}))}</span></span><span class="cs">${q||tab=='new'||t.cancelled?pill(t.cancelled?'cancelled':s):''}<span>${esc(route(t))}</span>${r?.total?`<span>${usd(r.total)}</span>`:''}</span><span class="cm">${esc(n.text)}${(w=>w>1?`, and ${w-1} more`:'')(waits(t).length)}</span></span></button>`}).join('')+(q?'':checkBar());
+    return`<button class="card ${n.you?'you':''} ${cur?.id==t.id?'sel':''}" data-go="t-${esc(t.id)}-${n.you?n.tab:'trip'}"><span class="dot ${n.you?'on':''}"></span><span class="cb"><span class="ct"><b>${esc(t.customer)}</b><span>${esc(fmt(t.start,{month:'short',day:'numeric',...(t.start.slice(0,4)==today().slice(0,4)||t.start>today()?{}:{year:'numeric'})}))}</span></span><span class="cs">${q||tab=='new'||t.cancelled?pill(t.cancelled?'cancelled':s):''}<span>${esc(route(t))}</span>${r?.total?`<span>${usd(r.total)}</span>`:''}</span><span class="cm">${esc(n.text)}${(w=>w>1?`, and ${w-1} more`:'')(waits(t).length)}</span></span></button>`}).join('')+(q?'':checkBar());
 }
-const listView=()=>`<aside class="list"><div class="ctl"><input id="search" type="search" placeholder="Search customer, place, sales order" aria-label="Search trips" value="${esc(query)}"><div class="tabs" role="tablist">${Object.entries(TABS).map(([k,[l,f]])=>{const n=trips().filter(t=>f(group(t))).length;return`<button role="tab" data-tab="${k}" aria-selected="${k==tab}">${l}${n?`<span class="n">${n}</span>`:''}</button>`}).join('')}</div></div><div id="items">${items()}</div></aside>`;
+const listView=()=>`<aside class="list"><div class="ctl"><input id="search" type="search" placeholder="Search customer, place, sales order" aria-label="Search trips" value="${esc(query)}"><div class="tabs" role="tablist">${Object.entries(TABS).map(([k,[l,f]])=>{const n=trips().filter(t=>f(group(t))).length;return k=='cancelled'&&!n?'':`<button role="tab" data-tab="${k}" aria-selected="${k==tab}">${l}${n?`<span class="n">${n}</span>`:''}</button>`}).join('')}</div></div><div id="items">${items()}</div></aside>`;
 const st=(h,b='')=>`<div class="st"><h3>${h}</h3>${b}</div>`;
 const inp=(t,f,l,ph,more='')=>`<div class="row"><label for="i-${f}">${l}</label><input class="in" id="i-${f}" data-field="${f}" value="${esc(t[f]??'')}" placeholder="${ph}" autocomplete="off" ${more}></div>`;
 // Questions, suggestions and notes Claude leaves on a trip. Questions count as the user's turn until answered.
@@ -354,7 +359,7 @@ function claudeNotes(t,past){
 // The checklist ticks itself from what is in the app. Only the rows without a link are ticked by hand (trips.checks),
 // and the user's own rows are in trips.todos.
 function checklist(t){
-  const s=group(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
+  const s=phase(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
   const auto=(a,done,text,sub,tab,jump)=>a.push({done:!!done,text,sub,tab,jump}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
   const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):said(t,k)?said(t,k).note?'Confirmation email not found':'Looking for the confirmation email':bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Sent to Claude':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
   for(const k of needs(t))auto(go,books(t,k).length,KINDS[k],how(k),'bookings');
@@ -368,7 +373,7 @@ function checklist(t){
   const bills=r.exp.filter(l=>!l.perDiem),have=bills.filter(l=>l.receipt).length;
   auto(after,bills.length&&have==bills.length,'Receipts',bills.length?`${have} of ${bills.length} saved`:'None yet','report');
   auto(after,rep?.body,'Approve the report','','report');
-  auto(after,rep?.submitted||t.completed,'Submit it in Kinesys',rep?.kinesys||'','report');
+  auto(after,status(t)=='done','Submit it in Kinesys',srNo(t),'report');
   // A circle is for rows the user ticks. The rest open the place that settles them, and get a check mark once done.
   const row=x=>{const own=x.key||x.own,mark=`<i class="tick ${x.done?'on':''}">${x.done?icon('M5 12.5l4.5 4.5L19 7.5'):''}</i>`,i=`${own?mark:''}<span><b>${esc(x.text)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>`;
     return x.key||x.own?`<div class="ck ${x.done?'done':''}"><button role="checkbox" aria-checked="${x.done}" ${x.own?`data-todo="${esc(x.own)}"`:`data-ck="${x.key}"`}>${i}</button>${x.own?`<button class="x" data-untodo="${esc(x.own)}" aria-label="Delete ${esc(x.text)}">${icon('M6 6l12 12M18 6L6 18')}</button>`:''}</div>`
@@ -411,23 +416,24 @@ function tripTab(t){
     line('Leave',esc(short(t.start)))+line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))+line('Return',esc(short(t.end)))+
     inp(t,'contact','Contact','Add contact')+inp(t,'so','Sales order or project','Add number')+inp(t,'mie','GSA meals per day','Add rate','inputmode="decimal"')+inp(t,'lodging','GSA lodging per night','Add rate','inputmode="decimal"')+(ownHotel(t)?inp(t,'hotelAddr','Your hotel','Name or address'):''),'sec')+
     fold(t.id+'ask',false,'Notes for Claude',esc(!t.ask?'Anything Claude should know':t.ask.length>60?t.ask.slice(0,57).trim()+'…':t.ask),`<textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea>`,'sec')+'</div>'+
-  claudeNotes(t,true)+(s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`)+(s=='done'||data.reports[t.id]?.body?'':cancelAsk(t));
+  claudeNotes(t,true)+(s=='done'&&(!t.completed||t.sr?.done)?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`)+(s=='done'||data.reports[t.id]?.body?'':cancelAsk(t));
 }
 const bookedRow=(t,b,done)=>`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div><p>${esc([KINDS[b.kind],b.vendor].filter(Boolean).join(', '))}</p>${b.conf?`<button class="chkb conf" data-copyconf="${esc(b.conf)}" aria-label="Copy confirmation ${esc(b.conf)}">${esc(b.conf)}${icon('M9 9h11v11H9zM5 15H4V4h11v1')}</button>`:''}${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}${done==null?'':`<button class="${done?'txt':'btn b2 wide'}" data-bkdone="${esc(b.id)}">${done?'Mark as still booked':'Mark as cancelled'}</button>`}</div>`;
 // Shows what stays booked before the trip is cancelled.
 function cancelAsk(t){
   if(armed!='cancel')return`<button class="txt mid" data-cancel>Cancel this trip</button>`;
   const l=books(t);
-  return`<div class="sec p cancel" id="cancel"><h3>Cancel this trip?</h3>${l.length?`<p>This does not cancel what you booked. These stay booked until they are cancelled too:</p><ul>${l.map(b=>`<li><b>${esc(b.title)}</b>, ${usd(b.total)}</li>`).join('')}</ul>`:'<p>Nothing is booked, so there is nothing else to cancel.</p>'}<p class="m">The trip moves to Done and its reminders stop. You can bring it back.</p><button class="btn wide" data-cancelyes>Cancel the trip</button><button class="btn b2 wide" data-cancelno>Keep the trip</button></div>`;
+  return`<div class="sec p cancel" id="cancel"><h3>Cancel this trip?</h3>${l.length?`<p>This does not cancel what you booked. These stay booked until they are cancelled too:</p><ul>${l.map(b=>`<li><b>${esc(b.title)}</b>, ${usd(b.total)}</li>`).join('')}</ul>`:'<p>Nothing is booked, so there is nothing else to cancel.</p>'}<p class="m">The trip moves to Cancelled and its reminders stop. You can bring it back.</p><button class="btn wide" data-cancelyes>Cancel the trip</button><button class="btn b2 wide" data-cancelno>Keep the trip</button></div>`;
 }
 function cancelledView(t){
   const l=stillBooked(t),done=books(t).filter(b=>t.cancelDone?.[b.id]),mine=l.some(b=>b.kind=='flight'),ours=l.some(b=>b.kind!='flight');
-  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">Cancelled ${esc(at(t.cancelled))}</p></div></div>`+
+  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">Cancelled ${esc(at(t.cancelled))}${t.archived?', archived':''}</p></div></div>`+
     (l.length?st('Still booked')+`<div class="sec p"><p>${[mine&&'Cancel the flight yourself with the airline.',ours&&`Claude asks you in the chat about cancelling the ${[...new Set(l.filter(b=>b.kind!='flight').map(b=>KINDS[b.kind].toLowerCase()))].join(' and ')}, usually within the hour.`].filter(Boolean).join(' ')}</p></div><div class="sec fold open cancel"><div>${l.map(b=>bookedRow(t,b,false)).join('')}</div></div>`
       :`<div class="sec p" style="margin-top:14px"><p>${done.length?'Everything you booked is marked as cancelled.':'Nothing was booked for this trip.'}</p></div>`)+
     (done.length?st('Cancelled')+`<div class="sec fold open cancel"><div>${done.map(b=>bookedRow(t,b,true)).join('')}</div></div>`:'')+
     (books(t).length?`<p class="m">If a cost can't be refunded and belongs on a report, tell Claude.</p>`:'')+
-    `<button class="btn b2 wide" data-uncancel>Bring this trip back</button>`;
+    `<button class="btn b2 wide" data-uncancel>Bring this trip back</button>`+(t.archived?'':l.length?'<p class="m mid2">You can archive this trip once everything above is marked as cancelled.</p>':'<button class="txt mid" data-archive>Move to Archived</button>')+
+    st('Photos')+photosTab(t);
 }
 // Flights come as single legs: leg 'out' or 'back', each picked on its own. A round trip total can depend on the
 // pair, so totals sit on the trip as fares['<out id>|<back id>'] = {price, est}. Older round trip options still work.
@@ -518,31 +524,40 @@ const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${
 const pc=()=>data.settings.workpc,pcLine=()=>Date.now()-new Date(pc().lastSeen)>9e5?`Your work computer was last online ${at(pc().lastSeen)}. This runs when it is back.`:pc().signedIn===false?'Your work computer needs you to sign in to Kinesys again.':'Your work computer does this, usually within a few minutes.';
 const box=(title,line,more='')=>`<div class="sec p step"><b>${title}</b>${line?`<p class="m">${line}</p>`:''}${more}</div>`;
 function srBox(t){
-  if(t.sr?.no)return box('Service report '+esc(t.sr.no),data.reports[t.id]?.kinesys?'':'It is a Draft in Kinesys. Claude fills it in after you approve the report here.');
+  if(srNo(t))return box('Service report '+esc(srNo(t)),t.sr?.done?esc(t.sr.status)+' in Kinesys.':data.reports[t.id]?.kinesys?'':'It is a Draft in Kinesys. Claude fills it in after you approve the report here.');
   if(!pc())return'';
+  // Kinesys is read only unless the work computer says it may create reports.
+  if(!pc().create)return box('No service report yet','Once its Draft is in Kinesys, this trip links to it by itself and moves to Active.');
   if(t.srError)return box('The service report was not started',esc(t.srError),'<button class="btn b2 wide" data-srask>Try again</button>');
   if(t.srAsk)return box('Starting the service report',esc(pcLine()),'<button class="txt" data-srstop>Stop</button>');
   return box('No service report yet','This creates a Draft in Kinesys, so the report gets its number.',`<button class="btn b2 wide" data-srask>${armed=='sr'?'Tap again to create the Draft':'Start service report'}</button>`);
 }
 function serverBox(t,saved){
-  if(!pc()||!saved.length)return'';
+  if(!pc()||!saved.length||t.cancelled&&!t.sr?.no)return'';
   const left=saved.filter(p=>!p.onServer),due=left.filter(p=>t.photoAsk&&p.addedAt<=t.photoAsk),n=plural(left.length,'photo');
   if(!left.length)return box(`${saved.length>1?`All ${saved.length} photos are`:'The photo is'} on the server`,`In the folder ${esc(t.sr?.no||'')}.`);
-  if(!t.sr?.no)return box('Send photos to the server','The folder is named after the service report, so start that first.',`<button class="btn b2 wide" data-go="t-${esc(t.id)}-report">Go to the report</button>`);
+  if(!t.sr?.no)return box('Send photos to the server','The folder is named after the service report. You can send them once this trip has one.');
   if(t.photoError)return box('The photos were not all copied',esc(t.photoError),'<button class="btn b2 wide" data-sendserver>Try again</button>');
   if(due.length)return box(`Copying ${plural(due.length,'photo')} to the server`,esc(pcLine()));
   if(today()<t.end)return box('Send photos to the server',`Opens ${esc(short(t.end))}, your last day.`);
   return box(`${n} not on the server`,`They go to the folder ${esc(t.sr.no)}.`,`<button class="btn b2 wide" data-sendserver>${armed=='server'?`Tap again to send ${n}`:`Send ${n} to the server`}</button>`);
 }
+// The report as it is in Kinesys. It is only read there, never changed.
+function erpReport(e){
+  const hours=e.lines.filter(l=>l.from),cost=e.lines.filter(l=>!l.from),row=(l,v)=>`<div class="row"><span><b>${esc(l.desc||l.type)}</b><small>${esc([short(l.date),l.vendor,l.from&&`${clock(l.from)} to ${clock(l.to)}`].filter(Boolean).join(', '))}</small></span><span class="amt">${v}</span></div>`;
+  return st('Expenses')+`<div class="sec">${cost.length?cost.map(l=>row(l,l.amount==null?'':usd(l.amount))).join(''):'<div class="row">No expenses on this report.</div>'}${e.total==null?'':`<div class="total"><span>Report total</span><span>${usd(e.total)}</span></div>`}</div>`+
+    (hours.length?st('Hours')+`<div class="sec">${hours.map(l=>row(l,l.hours?l.hours+' h':'')).join('')}</div>`:'')+(e.notes?st('Notes')+`<div class="sec p"><p class="notes">${esc(e.notes)}</p></div>`:'');
+}
 function reportTab(t){
   const r=report(t),rep=data.reports[t.id],same=rep?.body===frozen(t,r),over=today()>=t.end;
+  if(t.sr?.done&&rep?.erp)return srBox(t)+erpReport(rep.erp);
   let h='';
   if(rep?.kinesys)h+=`<div class="sec p" style="margin-top:14px"><h3>${rep.submitted?'Submitted':'Filed as a draft'} in Kinesys as ${esc(rep.kinesys)}</h3>${rep.submitted||t.completed?'':'<p style="margin-top:6px">Submit it in Kinesys, then mark this trip done.</p><button class="btn wide" data-complete>I submitted it</button>'}</div>`;
   else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
-  h+=srBox(t);
+  if(!rep?.kinesys)h+=srBox(t);
   const row=l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`;
   const meals=r.exp.filter(l=>l.code=='T5'),rest=r.exp.filter(l=>l.code!='T5'),part=meals.filter(l=>l.amount<cents(t.mie)).length;
-  if(!rep?.kinesys){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.fix.length?`<p>Still missing. Tap one to fill it in.</p><div class="fixes">${r.fix.map(m=>`<div class="fix"><button class="row" ${m.at}><span><b>${esc(m.text)}</b>${m.sub?`<small>${esc(m.sub)}</small>`:''}</span>${m.got?'':icon('M9 6l6 6-6 6')}</button>${m.got?`<button class="chkb" data-got="${esc(m.got)}" aria-label="I have the receipt for ${esc(m.text)}">I have it</button>`:''}</div>`).join('')}</div>`:'<p>Nothing is missing.</p>');
+  if(!rep?.kinesys&&!t.sr?.done){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.fix.length?`<p>Still missing. Tap one to fill it in.</p><div class="fixes">${r.fix.map(m=>`<div class="fix"><button class="row" ${m.at}><span><b>${esc(m.text)}</b>${m.sub?`<small>${esc(m.sub)}</small>`:''}</span>${m.got?'':icon('M9 6l6 6-6 6')}</button>${m.got?`<button class="chkb" data-got="${esc(m.got)}" aria-label="I have the receipt for ${esc(m.text)}">I have it</button>`:''}</div>`).join('')}</div>`:'<p>Nothing is missing.</p>');
     if(!over)h+=`<p class="m" style="margin-top:10px">Opens ${esc(short(t.end))}, your last day.</p>`;
     else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.fix.length?`Approve with ${plural(r.fix.length,'item')} missing`:'Approve report'}</button>`;
     h+='</div>'}
@@ -677,8 +692,10 @@ document.addEventListener('change',e=>{if(!('photos'in(e.target.dataset||{})))re
 const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],photos:['Photos',photosTab],report:['Report',reportTab]};
 function tripView(t,dt){
   if(t.cancelled)return cancelledView(t);
+  // A finished trip read from Kinesys has only its report and photos.
+  const tabs=t.source=='erp'?{report:DT.report,photos:DT.photos}:DT;if(!tabs[dt])dt='report';
   const n=next(t),w=waits(t);
-  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p>${w.length?'':`<p class="now">${esc(n.text)}</p>`}</div></div>${w.length?`<div class="sec waits">${w.map(x=>`<button class="row" ${x.jump?`data-jump="${x.jump}"`:x.tab==dt?`data-jump="${x.tab}"`:`data-go="t-${esc(t.id)}-${x.tab}"`}><b>${esc(x.text)}</b>${icon('M9 6l6 6-6 6')}</button>`).join('')}</div>`:''}<nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${k!=dt&&w.some(x=>x.tab==k)?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
+  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p>${w.length?'':`<p class="now">${esc(n.text)}</p>`}</div></div>${w.length?`<div class="sec waits">${w.map(x=>`<button class="row" ${x.jump?`data-jump="${x.jump}"`:x.tab==dt?`data-jump="${x.tab}"`:`data-go="t-${esc(t.id)}-${x.tab}"`}><b>${esc(x.text)}</b>${icon('M9 6l6 6-6 6')}</button>`).join('')}</div>`:''}<nav class="dtabs">${Object.entries(tabs).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${k!=dt&&w.some(x=>x.tab==k)?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
 }
 /* ---------- Contacts, laid out like the Kinesys phone app: companies with their people inside ---------- */
 let people=null,fresh=false,peeked=false,cstate='',cquery='',climit=60;const opened=new Set();
@@ -769,7 +786,7 @@ function render(){
   if(!h)h=head(refresh,cur?esc(cur.customer):'Travel')+(problem?`<p class="m warn" style="padding:8px 16px">${esc((problem==explain({code:'offline'})?'No connection.':problem)+` Showing your trips as of ${at(mem('wt:docs')?.at||Date.now())}.`)}</p>`:'')+
     `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
   document.body.classList.toggle('open',!!cur&&state=='ready');
-  if(h!==last){$('#app').innerHTML=last=h}
+  if(h!==last){$('#app').innerHTML=last=h;const r=$('.tabs'),b=r?.querySelector('[aria-selected=true]');if(b&&b.offsetLeft+b.offsetWidth>r.offsetLeft+r.clientWidth)r.scrollLeft=r.scrollWidth}
 }
 document.addEventListener('input',e=>{if(e.target.id=='search'){query=e.target.value;$('#items').innerHTML=items();last=''}});
 document.addEventListener('click',e=>{const s=e.target.closest?.('summary'),d=s?.parentElement;if(d?.dataset.fold)folds[d.dataset.fold]=!d.open});
@@ -920,12 +937,13 @@ document.addEventListener('click',async e=>{
     else if('more'in d){climit+=60;$('#citems').innerHTML=contactItems();last=''}
     else if('recontact'in d)await loadContacts();
     else if('cancel'in d){armed='cancel';render();$('#cancel')?.scrollIntoView({block:'center',behavior:'smooth'})}
-    else if('cancelyes'in d){b.disabled=true;await store.save('trips',cur.id,{cancelled:new Date().toISOString(),completed:true,cancelDone:null,srAsk:null,photoAsk:null,byClaude:null,confirm:null,relook:null,booked:null});armed='';tab='done';last='';render();scrollTo(0,0);toast('Trip cancelled')}
+    else if('cancelyes'in d){b.disabled=true;await store.save('trips',cur.id,{cancelled:new Date().toISOString(),completed:true,cancelDone:null,srAsk:null,photoAsk:null,byClaude:null,confirm:null,relook:null,booked:null});armed='';tab='cancelled';last='';render();scrollTo(0,0);toast('Trip cancelled')}
     else if('cancelno'in d);
     else if('uncancel'in d){const t=cur,gone=books(t).filter(x=>t.cancelDone?.[x.id]);b.disabled=true;
       // Bookings that really were cancelled don't come back with the trip.
       for(const x of gone)await store.hide('bookings',x.id);
-      await store.save('trips',t.id,{cancelled:null,completed:false,cancelDone:null});tab=group(data.trips[t.id]);last='';render();scrollTo(0,0);toast('Trip is back in '+TABS[tab][0])}
+      await store.save('trips',t.id,{cancelled:null,completed:false,cancelDone:null,archived:null});tab=group(data.trips[t.id]);last='';render();scrollTo(0,0);toast('Trip is back in '+TABS[tab][0])}
+    else if('archive'in d){b.disabled=true;await store.save('trips',cur.id,{archived:new Date().toISOString()});location.hash='';last='';render();toast('Moved to Archived. It is listed in Settings.')}
     else if(d.bkdone){b.disabled=true;await store.save('trips',cur.id,{cancelDone:{...cur.cancelDone,[d.bkdone]:!cur.cancelDone?.[d.bkdone]}})}
     else if(d.pic)await showPic(d.pic);
     else if('picclose'in d)pdlg.close();

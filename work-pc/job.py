@@ -133,7 +133,7 @@ class Erp:
 
     # ---- reading reports
     def list(self):
-        table = BeautifulSoup(self.get("/expenses"), "html.parser")
+        table = BeautifulSoup(self.get("/expenses?per_page=100000"), "html.parser")
         table = table.find("table", id="grid") or table.find("table")
         heads = [th.get_text(strip=True).lower() for th in table.find("thead").find_all("th")]
         out = []
@@ -275,7 +275,12 @@ def own_reports(erp, conf, seen):
         mark = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:16]
         if seen.get(str(row["id"])) == mark and "draft" not in row.get("status", "").lower():
             continue
-        yield mark, {**erp.report(row["id"]), "number": num[0], "date": iso(row["date"]), "total": money(row.get("total"))}
+        try:
+            rep = erp.report(row["id"])
+        except (AttributeError, KeyError, requests.HTTPError) as e:  # skip a page that cannot be read; tried again next time
+            log.warning("%s could not be read: %s", num[0], type(e).__name__)
+            continue
+        yield mark, {**rep, "number": num[0], "date": iso(row["date"]), "total": money(row.get("total"))}
 
 
 def iso(v):
@@ -289,7 +294,11 @@ def iso(v):
 def do_sync(app, erp, conf, state):
     seen = state.setdefault("sync", {})
     for mark, rep in own_reports(erp, conf, seen):
-        app.ask("erp", report=rep)
+        try:
+            app.ask("erp", report=rep)
+        except requests.HTTPError as e:
+            log.warning("%s was not taken by the app: %s", rep["number"], e.response.status_code)
+            continue
         seen[str(rep["id"])] = mark
         store(STATE, state)
 

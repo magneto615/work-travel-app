@@ -59,7 +59,8 @@ async function erp(r: Doc, at: string) {
   }
   const same = t.sr && t.sr.no === sr.no && t.sr.status === sr.status;
   if (!same) await save("trips", t.id, { sr, srError: null });
-  await save("reports", t.id, { erp: { lines, notes: cut(r.notes, 20000), total: typeof r.total === "number" ? r.total : null } });
+  const v = { erp: { lines, notes: cut(r.notes, 20000), total: typeof r.total === "number" ? r.total : null } };
+  if (!(await sql`select 1 from travel.docs where collection = 'reports' and id = ${t.id} and deleted_at is null and data @> ${sql.json(v)}`).length) await save("reports", t.id, v);
   return what;
 }
 

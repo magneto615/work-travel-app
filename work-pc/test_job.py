@@ -7,7 +7,7 @@ T = tempfile.mkdtemp(); os.environ["WORKPC_HOME"] = T; FOLDER = os.path.join(T, 
 PIC = b"\xff\xd8" + b"x" * 5000
 E = {"made": 0, "signed": True, "mode": "", "posts": []}; A = {"jobs": {"reports": [], "photos": []}, "got": [], "signed": None}
 
-ROWS = [(7, "SR 26-007", "Pat Lee", "2026-03-06", "Closed"), (8, "SR 26-008", "Pat Lee", "2026-12-01", "Draft"), (9, "SR 26-009", "Someone Else", "2026-04-01", "Closed"), (6, "SR 25-090", "Pat Lee", "2025-12-30", "Closed"), (5, "ER 26-001", "Pat Lee", "2026-05-01", "Closed")]
+ROWS = [(4, "SR 26-004", "Pat Lee", "2026-02-01", "Closed"), (7, "SR 26-007", "Pat Lee", "2026-03-06", "Closed"), (8, "SR 26-008", "Pat Lee", "2026-12-01", "Draft"), (9, "SR 26-009", "Someone Else", "2026-04-01", "Closed"), (6, "SR 25-090", "Pat Lee", "2025-12-30", "Closed"), (5, "ER 26-001", "Pat Lee", "2026-05-01", "Closed")]
 def listing(): return ("<table id=grid><thead><tr><th>Number</th><th>Employee</th><th>Date</th><th>Status</th><th>Total</th></tr></thead><tbody>" + "".join('<tr><td><a href="/expenses/%d">%s</a></td><td>%s</td><td>%s</td><td>%s</td><td>$1,200.50</td></tr>' % (i, n, e, d, s) for i, n, e, d, s in ROWS) + "</tbody></table>").encode()
 REP = b"""<h1>SR 26-007 <span class="chip">Closed</span></h1><form id="xform"><div class="row"><div><label>Date</label><input name="report_date" value="2026-03-06" disabled></div><div><label>Sales order</label><select disabled><option value=""></option><option value="4" selected>SPQ 26-001</option></select></div><div><label>Customer</label><a href="/contacts/1">Acme &amp; Co - Troy, MI</a></div><div><label>Customer contact</label><select><option value="9" selected>Sam Roe</option></select></div></div>
 <table id="xlines"><tbody><tr><td><input type=hidden name="line_key" value="1"><select name="stype_1"><option value="service" selected>Service</option></select><select name="ptype_1"><option value="1" selected>Time</option></select><input name="d_1" value="2026-03-03"><input name="desc_1" value="Day 1 - Service"><input name="st_1" value="08:00"><input name="en_1" value="17:30"><input name="sh_1" value="8:00"><input name="sh_1" value="1:30"></td></tr>
@@ -21,6 +21,7 @@ class H(BaseHTTPRequestHandler):
         if not E["signed"]: return self.out(302, Location="/login?next=/")
         if self.path == "/expenses/new": return self.out(200, b'<form><input name="csrf_token" value="tok"><select name="kind"><option value="service">' if E["mode"] != "changed" else b"other")
         if self.path in ("/expenses/7", "/expenses/8"): E["read"] = E.get("read", 0) + 1; return self.out(200, REP)
+        if self.path == "/expenses/4" and not E["posts"]: return self.out(200, b"<h1>broken</h1>")
         if self.path.startswith("/expenses/"): return self.out(200, b"<h1>\n SR 27-0%02d <span>Draft</span></h1>" % int(self.path.split("/")[-1]) if E["mode"] != "nonumber" else b"<h1>?</h1>")
         self.out(200, listing())
     def do_POST(self):
@@ -54,11 +55,11 @@ json.dump({"base": B, "user": "u", "cookies": [{"name": "s", "value": "v", "doma
 ok("signed in" in job("check").stdout and "app: ok" in job("check").stdout, "check")
 got = run([R("a")]); reps = [g["report"] for g in got]; one7 = reps[0] if reps else {}
 ok(not E["posts"] and E["made"] == 0, "READ ONLY: a confirmation in the app creates nothing", E["posts"])
-ok([x["number"] for x in reps] == ["SR 26-007", "SR 26-008"], "own service reports of 2026 only", reps)
+ok([x["number"] for x in reps] == ["SR 26-007", "SR 26-008"], "own service reports of 2026 only, an unreadable one is skipped", reps)
 ok(one7.get("customer") == "Acme & Co - Troy, MI" and one7["order"] == "SPQ 26-001" and one7["contact"] == "Sam Roe" and one7["status"] == "Closed" and one7["total"] == 1200.5 and one7["notes"] == "March 3\nInstalled & tested", "header read", one7)
 ok(one7["lines"] == [{"date": "2026-03-03", "group": "Service", "type": "Time", "desc": "Day 1 - Service", "from": "08:00", "to": "17:30", "hours": 9.5}, {"date": "2026-03-05", "desc": "Hotel", "vendor": "Inn", "amount": 1120.5}], "lines read", one7.get("lines"))
 state(synced=0); got = run(); ok([g["report"]["number"] for g in got] == ["SR 26-008"], "next time only Drafts again", got)
-ROWS[0] = ROWS[0][:4] + ("Confirmed",); state(synced=0); ok(len(run()) == 2, "a changed report is read again"); ok(run() == [], "not more than every 20 minutes")
+ROWS[1] = ROWS[1][:4] + ("Confirmed",); state(synced=0); ok(len(run()) == 2, "a changed report is read again"); ok(run() == [], "not more than every 20 minutes")
 p = job("preview").stdout; ok("SR 26-007" in p and "Acme" not in p and "Inn" not in p and "Installed" not in p, "preview names no customer", p)
 sys.path.insert(0, HERE); import job as J
 try: J.Erp(B).create(); ok(False, "create refuses by itself")
