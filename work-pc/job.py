@@ -270,7 +270,7 @@ def do_photos(app, conf, job):
 def own_reports(erp, conf, seen):
     """This person's service reports since conf["since"]: those that changed since the last time, and every Draft."""
     for row in erp.list():
-        num = NUMBER.search(row.get("number", ""))
+        num = NUMBER.search(row.get("report") or row.get("number", ""))
         if not num or row.get("employee", "").strip().lower() != conf["employee"].strip().lower() or iso(row.get("date", "")) < conf["since"]:
             continue
         mark = hashlib.sha256(json.dumps(row, sort_keys=True).encode()).hexdigest()[:16]
