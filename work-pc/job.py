@@ -2,6 +2,7 @@
 
 Every run asks the travel app what is new there, does exactly that, and stops:
   1. copy a trip's new photos into <photo folder>\\<report number>\\, and into the second folder if one is set
+     then tell the app which of these photos were taken out of the second folder. They only return when asked for in the app
   2. read this person's own service reports in the ERP, so the app shows which trips are reported and finished
   3. only if "create" is switched on in this computer's settings: create a Draft service report, once confirmed
 The ERP is READ ONLY unless that switch is on. The job only connects outward. It never lists, reads or sends server
@@ -248,7 +249,7 @@ def do_photos(app, conf, job):
         raise Problem("The report number does not look right.")
     if not os.path.isdir(root):
         raise ConnectionError("photo folder not reachable")
-    folders = [os.path.join(r, number) for r in (root, conf.get("second")) if r]
+    second = conf.get("second")
     host = urlsplit(conf["api"]).netloc
     try:
         for f in job["files"]:
@@ -260,7 +261,8 @@ def do_photos(app, conf, job):
             if len(r.content) != f["size"] or r.content[:2] != b"\xff\xd8":
                 error = "One photo did not arrive complete."
                 continue
-            if all([put(folder, f["name"], r.content) for folder in folders]):
+            roots = [second] if f.get("again") and second else [r2 for r2 in (root, second) if r2]
+            if all([put(os.path.join(r2, number), f["name"], r.content) for r2 in roots]):
                 sent.append(f["id"])
             else:
                 error = "A different file named %s is already in the folder." % f["name"]
@@ -270,6 +272,19 @@ def do_photos(app, conf, job):
             log.info("%d photos copied to %s", len(sent), number)
     if error:
         raise Problem(error)
+
+
+def do_seen(app, conf, job):
+    """Which copied photos are no longer in the second folder. A renamed file still counts: it has the same size."""
+    root, number = conf.get("second"), job["number"]
+    if not root or not os.path.isdir(root) or not NUMBER.fullmatch(number):
+        return
+    folder = os.path.join(root, number)
+    sizes = {e.stat().st_size for e in os.scandir(folder) if e.is_file()} if os.path.isdir(folder) else set()
+    gone = [f["id"] for f in job["files"] if not f["gone"] and f["size"] not in sizes]
+    back = [f["id"] for f in job["files"] if f["gone"] and f["size"] in sizes]
+    if gone or back:
+        app.ask("seen", tripId=job["tripId"], gone=gone, back=back)
 
 
 def own_reports(erp, conf, seen):
@@ -350,6 +365,11 @@ def one_run():
                 app.ask(kind, tripId=job["tripId"], error="Kinesys or its answer could not be reached. Look in Kinesys before you try again."
                         if kind == "report" else "The photo folder or the photos could not be reached.")
         store(STATE, state)
+    for job in jobs.get("have", []):
+        try:
+            do_seen(app, conf, job)
+        except (OSError, requests.RequestException) as e:
+            log.warning("looking for photos: %s", type(e).__name__)
     if erp and conf.get("employee") and time.time() - state.get("synced", 0) > 1200:
         do_sync(app, erp, conf, state)
         state["synced"] = time.time()

@@ -86,6 +86,14 @@ D2 = T + "/Desk"; ok(job("second", D2).returncode != 0, "second folder must exis
 got = run([], [P("SR 27-003", [F("1", one), F("2", two)])]); ok(got[0]["sent"] == ["1", "2"] and all(sorted(os.listdir(r + "/SR 27-003")) == sorted([one, two]) for r in (FOLDER, D2)), "copied to both folders", got)
 os.remove(D2 + "/SR 27-003/" + one); got = run([], [P("SR 27-003", [F("1", one)])]); ok(got[0]["sent"] == ["1"] and os.path.exists(D2 + "/SR 27-003/" + one), "missing in one folder only: filled in", got)
 open(D2 + "/SR 27-003/" + one, "wb").write(b"mine"); got = run([], [P("SR 27-003", [F("1", one)])]); ok("different file" in got[0]["error"] and open(D2 + "/SR 27-003/" + one, "rb").read() == b"mine", "never replaces a file there either", got)
+H1 = lambda *f, n="SR 27-003": {"tripId": "a", "number": n, "files": [{"id": i, "size": s, "gone": g} for i, s, g in f]}
+def seen(*h): A["jobs"] = {"reports": [], "photos": [], "have": list(h)}; A["got"] = []; job("run"); return A["got"]
+ok(seen(H1(("2", len(PIC), False))) == [], "photo still there: nothing said"); os.rename(D2 + "/SR 27-003/" + two, D2 + "/SR 27-003/pump.jpg"); ok(seen(H1(("2", len(PIC), False))) == [], "renamed: still there")
+os.remove(D2 + "/SR 27-003/pump.jpg"); got = seen(H1(("2", len(PIC), False), ("5", 77, True))); ok(got == [{"action": "seen", "tripId": "a", "gone": ["2"], "back": []}], "removed: said once", got); ok(seen(H1(("2", len(PIC), True))) == [], "known as removed: quiet")
+ok(sorted(os.listdir(D2 + "/SR 27-003")) == [one], "a removed photo does not come back by itself"); os.remove(FOLDER + "/SR 27-003/" + two)
+got = run([], [P("SR 27-003", [F("2", two, again=True)])]); ok(got[0]["sent"] == ["2"] and os.path.exists(D2 + "/SR 27-003/" + two) and not os.path.exists(FOLDER + "/SR 27-003/" + two), "put back: second folder only", got)
+got = seen(H1(("2", len(PIC), True))); ok(got and got[0]["back"] == ["2"], "back again: said", got)
+ok(seen(H1(("2", 9, False), n="SR 27-009"))[0]["gone"] == ["2"], "whole report folder removed"); os.rename(D2, D2 + "x"); ok(seen(H1(("2", len(PIC), False))) == [], "folder away: nothing is marked"); os.rename(D2 + "x", D2)
 job("second", "off"); os.rename(FOLDER, FOLDER + "2"); n = [len(run([], [P("SR 27-001", [F("9", two)])])) for _ in range(5)]; ok(n == [0, 0, 0, 0, 1], "drive away: tries five times, then says so", n)
 ok("tok" not in open(T + "/.worktravel/job.log").read() and "http" not in open(T + "/.worktravel/job.log").read(), "log holds no keys or links")
 print("bad", bad); sys.exit(bool(bad))

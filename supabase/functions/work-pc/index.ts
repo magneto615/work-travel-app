@@ -23,10 +23,10 @@ async function allowed(token: string) {
 }
 const trips = async (id?: string) => (await sql`select id, data from travel.docs where collection = 'trips' and deleted_at is null and not (data ? 'cancelled' and data->>'cancelled' is not null)
   and (${id ?? null}::text is null or id = ${id ?? null})`).map((r) => ({ ...r.data, id: r.id }) as Doc);
-// Photos that are not on the server yet. They are copied by themselves once the trip has a report number. Nothing is ever deleted there.
+// Photos that are not on the server yet, and those the person wants back in the second folder. They are copied by themselves once the trip has a report number. Nothing is ever deleted there.
 const due = async (t: Doc) => {
   const all = (await sql`select id, data from travel.docs where collection = 'photos' and deleted_at is null and data->>'tripId' = ${t.id} order by id`).map((r) => ({ ...r.data, id: r.id }) as Doc);
-  return all.filter((p) => !p.onServer)
+  return all.filter((p) => !p.onServer || p.readd)
     .map((p) => ({ ...p, name: `${p.date} ${p.time}${all.some((o) => o.id !== p.id && o.date === p.date && o.time === p.time) ? " " + p.id.slice(-5) : ""}.jpg` }) as Doc);
 };
 
@@ -65,8 +65,12 @@ async function erp(r: Doc, at: string) {
 }
 
 async function jobs() {
-  const reports: Doc[] = [], photos: Doc[] = [];
+  const reports: Doc[] = [], photos: Doc[] = [], have: Doc[] = [];
+  // Copied photos: the work computer looks if they are still in its second folder.
+  const copied = await sql`select id, data from travel.docs where collection = 'photos' and deleted_at is null and data->>'onServer' is not null order by id`;
   for (const t of await trips()) {
+    const own = copied.filter((p) => p.data.tripId === t.id);
+    if (own.length && NUMBER.test(t.sr?.no ?? "")) have.push({ tripId: t.id, number: t.sr.no, files: own.map((p) => ({ id: p.id, size: p.data.size, gone: !!p.data.gone })) });
     if (t.srAsk && !t.sr?.no && !t.srError) reports.push({ tripId: t.id, askedAt: t.srAsk });
     // After a problem it tries again on its own once an hour, or at once when the person asks.
     if (t.photoError && Date.now() - Date.parse(t.photoErrorAt ?? 0) < 36e5 || !NUMBER.test(t.sr?.no ?? "")) continue;
@@ -76,9 +80,9 @@ async function jobs() {
       body: JSON.stringify({ expiresIn: 900, paths: list.map((p) => `${t.id}/${p.id}.jpg`) }) });
     if (!r.ok) throw new Error("storage " + r.status);
     const links = await r.json();
-    photos.push({ tripId: t.id, number: t.sr.no, files: list.map((p, i) => ({ id: p.id, name: p.name, size: p.size, url: links[i]?.signedURL ? `${API}/storage/v1${links[i].signedURL}` : null })) });
+    photos.push({ tripId: t.id, number: t.sr.no, files: list.map((p, i) => ({ id: p.id, name: p.name, size: p.size, again: !!p.onServer, url: links[i]?.signedURL ? `${API}/storage/v1${links[i].signedURL}` : null })) });
   }
-  return { reports, photos };
+  return { reports, photos, have };
 }
 
 Deno.serve(async (q) => {
@@ -106,9 +110,17 @@ Deno.serve(async (q) => {
     }
     if (b.action === "photos") {
       const ok = new Set((Array.isArray(b.sent) ? b.sent : []).map(String));
-      for (const p of await due(t)) if (ok.has(p.id)) await save("photos", p.id, { onServer: at });
+      for (const p of await due(t)) if (ok.has(p.id)) await save("photos", p.id, { onServer: p.onServer ?? at, gone: null, readd: null });
       if (b.error) await save("trips", t.id, { photoError: text(b.error), photoErrorAt: at });
       else if (t.photoError && ok.size) await save("trips", t.id, { photoError: null });
+      return reply({ ok: true });
+    }
+    if (b.action === "seen") {
+      const ids = (v: unknown) => new Set((Array.isArray(v) ? v : []).map(String)), gone = ids(b.gone), back = ids(b.back);
+      for (const p of await sql`select id from travel.docs where collection = 'photos' and deleted_at is null and data->>'tripId' = ${t.id} and data->>'onServer' is not null`) {
+        if (gone.has(p.id)) await save("photos", p.id, { gone: at });
+        else if (back.has(p.id)) await save("photos", p.id, { gone: null, readd: null });
+      }
       return reply({ ok: true });
     }
     return reply({ error: "unknown" }, 400);

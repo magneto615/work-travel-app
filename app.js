@@ -534,7 +534,9 @@ function srBox(t){
 }
 function serverBox(t,saved){
   if(!pc()||!saved.length||t.cancelled&&!t.sr?.no)return'';
-  const left=saved.filter(p=>!p.onServer);
+  const left=saved.filter(p=>!p.onServer),out=saved.filter(p=>p.gone&&!p.readd),again=saved.filter(p=>p.gone&&p.readd);
+  if(!left.length&&again.length)return box(`Putting ${plural(again.length,'photo')} back in the desktop folder`,esc(pcLine()));
+  if(!left.length&&out.length)return box(`${out.length} of ${plural(saved.length,'photo')} removed from the desktop folder`,'Marked with a crossed-out folder above. The copy on the server was not touched.',`<button class="btn b2 wide" data-readd="all">Put ${out.length>1?'them':'it'} back</button>`);
   if(!left.length)return box(`${saved.length>1?`All ${saved.length} photos are`:'The photo is'} on the server`,`In the folder ${esc(t.sr?.no||'')}, there and on your work computer's desktop.`);
   if(!t.sr?.no)return box('Not on the server yet','Photos copy there by themselves once this trip has a service report, because the folder is named after it.');
   if(t.photoError)return box('The photos were not all copied',esc(t.photoError),'<button class="btn b2 wide" data-sendserver>Try again</button>');
@@ -643,12 +645,13 @@ async function askLinks(t){
     r.forEach((x,i)=>{if(x.signedURL)links[need[i].id]={...links[need[i].id],t:API+'/storage/v1'+x.signedURL,until:Date.now()+3300000}});asking=false;render()}catch{setTimeout(()=>asking=false,5000)}
 }
 const taken=p=>`${short(p.date)}, ${clock(p.time.slice(0,2)+':'+p.time.slice(2,4))}`;
+const GONE='M4 7h5l2 2h9v10H4zM3 3l18 18';
 function photosTab(t){
   const all=pics(t),w=waiting.filter(p=>p.tripId==t.id).length,saved=all.length-w,mb=all.reduce((n,p)=>n+(p.size||0),0)/1048576,days=[...new Set(all.map(p=>p.date))];
   setTimeout(()=>askLinks(t));
   return`<label class="btn wide pick2">Add photos<input type="file" accept="image/*" multiple data-photos></label>`+
     (readying?`<p class="m mid2">Getting ${plural(readying,'photo')} ready…</p>`:w?`<div class="sec p wait"><b>${uploading?`Uploading, ${w} to go`:`${plural(w,'photo')} not uploaded yet`}</b><p class="m">${uploading?'Keep the app open until this is done.':stuck||'They upload when the app is open and has a signal.'}</p>${uploading?'':'<button class="chkb" data-sendpics>Try now</button>'}</div>`:'')+
-    (all.length?days.map(d=>st(esc(short(d)))+`<div class="pics">${all.filter(p=>p.date==d).map(p=>{const u=p.url||links[p.id]?.t;return`<button data-pic="${esc(p.id)}" aria-label="Photo, ${esc(taken(p))}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:''}${p.url?`<i>${icon('M12 19V6M6 12l6-6 6 6')}</i>`:''}</button>`}).join('')}</div>`).join('')+
+    (all.length?days.map(d=>st(esc(short(d)))+`<div class="pics">${all.filter(p=>p.date==d).map(p=>{const u=p.url||links[p.id]?.t;return`<button data-pic="${esc(p.id)}" aria-label="Photo, ${esc(taken(p))}${p.gone?', removed from the desktop folder':''}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:''}${p.url?`<i>${icon('M12 19V6M6 12l6-6 6 6')}</i>`:p.gone?`<i>${icon(GONE)}</i>`:''}</button>`}).join('')}</div>`).join('')+
       serverBox(t,list('photos',t.id))+(saved?`<button class="btn b2 wide" data-zip>Download all ${saved>1?saved:''}</button>`:'')+`<p class="m mid2">${plural(all.length,'photo')}, ${mb<10?mb.toFixed(1):Math.round(mb)} MB</p>`
       :'<div class="empty"><p>Photos you add are private and stay with this trip. They are sorted by the day they were taken.</p></div>');
 }
@@ -656,7 +659,7 @@ const pdlg=document.createElement('dialog');pdlg.id='pic';document.body.append(p
 async function showPic(id){
   const t=cur,all=pics(t),i=all.findIndex(p=>p.id==id),p=all[i];if(!p)return pdlg.close();shown=id;armed='';
   const step=(k,l,d)=>all[k]?`<button class="chkb" data-pic="${esc(all[k].id)}" aria-label="${l}">${icon(d)}</button>`:'<span></span>';
-  pdlg.innerHTML=`<div class="top"><b>${esc(taken(p))}</b><button class="txt" data-picclose>Close</button></div><div class="big"><img src="${esc(p.url||links[id]?.t||'')}" alt="Photo, ${esc(taken(p))}"></div><div class="bar">${step(i-1,'Earlier photo','M15 6l-6 6 6 6')}<button class="txt warn" data-picdel="${esc(id)}">Delete photo</button>${step(i+1,'Later photo','M9 6l6 6-6 6')}</div><p class="m say" role="status"></p>`;
+  pdlg.innerHTML=`<div class="top"><b>${esc(taken(p))}</b><button class="txt" data-picclose>Close</button></div><div class="big"><img src="${esc(p.url||links[id]?.t||'')}" alt="Photo, ${esc(taken(p))}"></div><div class="bar">${step(i-1,'Earlier photo','M15 6l-6 6 6 6')}<button class="txt warn" data-picdel="${esc(id)}">Delete photo</button>${step(i+1,'Later photo','M9 6l6 6-6 6')}</div><p class="m say" role="status"></p>${p.gone?`<div class="back"><p class="m">${p.readd?'Going back to the desktop folder.':'Removed from the desktop folder.'}</p>${p.readd?'':`<button class="btn b2 wide" data-readd="${esc(id)}">Put it back</button>`}</div>`:''}`;
   if(!pdlg.open)pdlg.showModal();
   try{const b=p.url?(await queue('readonly',s=>s.get(id)))?.blob:await(await files(`authenticated/${BUCKET}/${t.id}/${id}.jpg`)).blob();
     if(!b||shown!=id)return;if(pdlg.big)URL.revokeObjectURL(pdlg.big);pdlg.big=URL.createObjectURL(b);pdlg.querySelector('img').src=pdlg.big}catch{if(shown==id)toast('The full picture needs a signal.')}
@@ -945,6 +948,7 @@ document.addEventListener('click',async e=>{
     else if(d.bkdone){b.disabled=true;await store.save('trips',cur.id,{cancelDone:{...cur.cancelDone,[d.bkdone]:!cur.cancelDone?.[d.bkdone]}})}
     else if(d.pic)await showPic(d.pic);
     else if('picclose'in d)pdlg.close();
+    else if(d.readd){b.disabled=true;const on=d.readd!='all'&&d.readd;for(const p of on?[data.photos[on]]:list('photos',cur.id).filter(p=>p.gone&&!p.readd))await store.save('photos',on||p.id,{readd:new Date().toISOString()});last='';render();if(on)showPic(on)}
     else if(d.picdel){if(armed!='pic'){armed='pic';b.textContent='Tap again to delete'}else{armed='';b.disabled=true;try{await deletePic(d.picdel)}finally{b.disabled=false}}}
     else if('sendpics'in d){stuck='';sendPhotos();render()}
     else if('srask'in d){if(!cur.srError&&armed!='sr'){armed='sr';render()}else{armed='';b.disabled=true;await store.save('trips',cur.id,{srAsk:new Date().toISOString(),srError:null})}}
