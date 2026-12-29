@@ -1,7 +1,7 @@
 """The go-between that runs on the work computer.
 
-Every run asks the travel app what was confirmed there, does exactly that, and stops:
-  1. copy a trip's photos into <photo folder>\\<report number>\\
+Every run asks the travel app what is new there, does exactly that, and stops:
+  1. copy a trip's new photos into <photo folder>\\<report number>\\, and into the second folder if one is set
   2. read this person's own service reports in the ERP, so the app shows which trips are reported and finished
   3. only if "create" is switched on in this computer's settings: create a Draft service report, once confirmed
 The ERP is READ ONLY unless that switch is on. The job only connects outward. It never lists, reads or sends server
@@ -12,6 +12,7 @@ files, and never changes, submits or deletes a report.
     python job.py check     show what works, change nothing
     python job.py preview   show what the report sync would send, send nothing
     python job.py create on|off   allow creating Draft reports that were confirmed in the app, or make the ERP read only again
+    python job.py second <folder>   also keep the photos in this folder (for example on the Desktop); "off" stops that
     python job.py run       one run (the scheduled task does this)
 """
 import argparse
@@ -226,39 +227,43 @@ def do_report(app, erp, state, job):
     log.info("%s sent to the app", was["number"])
 
 
+def put(folder, name, content):
+    """Save one photo. False if a different file has that name: nothing is ever replaced."""
+    os.makedirs(folder, exist_ok=True)
+    path = os.path.join(folder, name)
+    if os.path.exists(path):
+        with open(path, "rb") as old:
+            return old.read() == content
+    with open(path + ".part", "wb") as out:
+        out.write(content)
+        out.flush()
+        os.fsync(out.fileno())
+    os.rename(path + ".part", path)
+    return True
+
+
 def do_photos(app, conf, job):
     number, root, sent, error = job["number"], conf["folder"], [], None
     if not NUMBER.fullmatch(number):
         raise Problem("The report number does not look right.")
     if not os.path.isdir(root):
         raise ConnectionError("photo folder not reachable")
-    folder = os.path.join(root, number)
+    folders = [os.path.join(r, number) for r in (root, conf.get("second")) if r]
     host = urlsplit(conf["api"]).netloc
     try:
         for f in job["files"]:
             if not NAME.fullmatch(f["name"]) or not f.get("url") or urlsplit(f["url"]).netloc != host or urlsplit(f["url"]).scheme != urlsplit(conf["api"]).scheme:
                 error = "One photo could not be read from the app."
                 continue
-            path = os.path.join(folder, f["name"])
             r = requests.get(f["url"], timeout=120, allow_redirects=False)
             r.raise_for_status()
             if len(r.content) != f["size"] or r.content[:2] != b"\xff\xd8":
                 error = "One photo did not arrive complete."
                 continue
-            os.makedirs(folder, exist_ok=True)
-            if os.path.exists(path):  # copied earlier, or a different file that must not be replaced
-                with open(path, "rb") as old:
-                    if old.read() != r.content:
-                        error = "A different file named %s is already in the folder." % f["name"]
-                        continue
+            if all([put(folder, f["name"], r.content) for folder in folders]):
+                sent.append(f["id"])
             else:
-                part = path + ".part"
-                with open(part, "wb") as out:
-                    out.write(r.content)
-                    out.flush()
-                    os.fsync(out.fileno())
-                os.rename(part, path)
-            sent.append(f["id"])
+                error = "A different file named %s is already in the folder." % f["name"]
     finally:
         if sent:
             app.ask("photos", tripId=job["tripId"], sent=sent)
@@ -402,6 +407,8 @@ def check():
     conf = load(CONF)
     print("creating reports:", "on" if conf.get("create") is True else "off (ERP is read only)")
     print("photo folder:", "ok" if os.path.isdir(conf["folder"]) else "NOT REACHABLE")
+    if conf.get("second"):
+        print("second photo folder:", "ok" if os.path.isdir(conf["second"]) else "NOT REACHABLE")
     try:
         Erp(conf["erp"]).get("/expenses")
         print("ERP: signed in")
@@ -435,6 +442,7 @@ def main():
     q.add_argument("--employee", required=True)
     q.add_argument("--since", default="2026-01-01")
     sub.add_parser("create").add_argument("switch", choices=["on", "off"])
+    sub.add_parser("second").add_argument("folder")
     for n in ("login", "check", "preview", "run"):
         sub.add_parser(n)
     a = p.parse_args()
@@ -444,6 +452,13 @@ def main():
         store(CONF, {**load(CONF), "create": a.switch == "on"})
         private(CONF)
         return print("Creating reports is", a.switch)
+    if a.cmd == "second":
+        folder = None if a.folder == "off" else os.path.abspath(a.folder)
+        if folder and not os.path.isdir(folder):
+            sys.exit("That folder does not exist.")
+        store(CONF, {**load(CONF), "second": folder})
+        private(CONF)
+        return print("Second photo folder:", folder or "off")
     if a.cmd != "run":
         return {"login": login, "check": check, "preview": preview}[a.cmd]()
     h = logging.handlers.RotatingFileHandler(LOG, maxBytes=200000, backupCount=1, encoding="utf-8")

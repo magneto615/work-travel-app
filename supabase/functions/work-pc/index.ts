@@ -23,10 +23,10 @@ async function allowed(token: string) {
 }
 const trips = async (id?: string) => (await sql`select id, data from travel.docs where collection = 'trips' and deleted_at is null and not (data ? 'cancelled' and data->>'cancelled' is not null)
   and (${id ?? null}::text is null or id = ${id ?? null})`).map((r) => ({ ...r.data, id: r.id }) as Doc);
-// Photos that were in the app when the person confirmed and are not on the server yet.
+// Photos that are not on the server yet. They are copied by themselves once the trip has a report number. Nothing is ever deleted there.
 const due = async (t: Doc) => {
   const all = (await sql`select id, data from travel.docs where collection = 'photos' and deleted_at is null and data->>'tripId' = ${t.id} order by id`).map((r) => ({ ...r.data, id: r.id }) as Doc);
-  return all.filter((p) => !p.onServer && p.addedAt <= t.photoAsk)
+  return all.filter((p) => !p.onServer)
     .map((p) => ({ ...p, name: `${p.date} ${p.time}${all.some((o) => o.id !== p.id && o.date === p.date && o.time === p.time) ? " " + p.id.slice(-5) : ""}.jpg` }) as Doc);
 };
 
@@ -68,7 +68,8 @@ async function jobs() {
   const reports: Doc[] = [], photos: Doc[] = [];
   for (const t of await trips()) {
     if (t.srAsk && !t.sr?.no && !t.srError) reports.push({ tripId: t.id, askedAt: t.srAsk });
-    if (!t.photoAsk || t.photoError || !NUMBER.test(t.sr?.no ?? "")) continue;
+    // After a problem it tries again on its own once an hour, or at once when the person asks.
+    if (t.photoError && Date.now() - Date.parse(t.photoErrorAt ?? 0) < 36e5 || !NUMBER.test(t.sr?.no ?? "")) continue;
     const list = (await due(t)).slice(0, 50);
     if (!list.length) continue;
     const r = await fetch(`${API}/storage/v1/object/sign/${BUCKET}`, { method: "POST", headers: { Authorization: `Bearer ${SERVICE}`, apikey: SERVICE, "Content-Type": "application/json" },
@@ -104,10 +105,10 @@ Deno.serve(async (q) => {
       return reply({ ok: true });
     }
     if (b.action === "photos") {
-      if (!t.photoAsk) return reply({ error: "not asked for" }, 409);
       const ok = new Set((Array.isArray(b.sent) ? b.sent : []).map(String));
       for (const p of await due(t)) if (ok.has(p.id)) await save("photos", p.id, { onServer: at });
-      if (b.error) await save("trips", t.id, { photoError: text(b.error) });
+      if (b.error) await save("trips", t.id, { photoError: text(b.error), photoErrorAt: at });
+      else if (t.photoError && ok.size) await save("trips", t.id, { photoError: null });
       return reply({ ok: true });
     }
     return reply({ error: "unknown" }, 400);

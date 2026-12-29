@@ -520,7 +520,7 @@ const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),fi
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
   const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
   return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late||unsent()[t.id+'_'+d.date]?'warn':''}">${unsent()[t.id+'_'+d.date]?'Not sent yet':noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
-// The work computer creates the Draft in Kinesys and copies photos to the server, each only after a confirmation here.
+// The work computer creates the Draft in Kinesys, only after a confirmation here, and copies photos to the server by itself.
 const pc=()=>data.settings.workpc,pcLine=()=>Date.now()-new Date(pc().lastSeen)>9e5?`Your work computer was last online ${at(pc().lastSeen)}. This runs when it is back.`:pc().signedIn===false?'Your work computer needs you to sign in to Kinesys again.':'Your work computer does this, usually within a few minutes.';
 const box=(title,line,more='')=>`<div class="sec p step"><b>${title}</b>${line?`<p class="m">${line}</p>`:''}${more}</div>`;
 function srBox(t){
@@ -534,13 +534,11 @@ function srBox(t){
 }
 function serverBox(t,saved){
   if(!pc()||!saved.length||t.cancelled&&!t.sr?.no)return'';
-  const left=saved.filter(p=>!p.onServer),due=left.filter(p=>t.photoAsk&&p.addedAt<=t.photoAsk),n=plural(left.length,'photo');
-  if(!left.length)return box(`${saved.length>1?`All ${saved.length} photos are`:'The photo is'} on the server`,`In the folder ${esc(t.sr?.no||'')}.`);
-  if(!t.sr?.no)return box('Send photos to the server','The folder is named after the service report. You can send them once this trip has one.');
+  const left=saved.filter(p=>!p.onServer);
+  if(!left.length)return box(`${saved.length>1?`All ${saved.length} photos are`:'The photo is'} on the server`,`In the folder ${esc(t.sr?.no||'')}, there and on your work computer's desktop.`);
+  if(!t.sr?.no)return box('Not on the server yet','Photos copy there by themselves once this trip has a service report, because the folder is named after it.');
   if(t.photoError)return box('The photos were not all copied',esc(t.photoError),'<button class="btn b2 wide" data-sendserver>Try again</button>');
-  if(due.length)return box(`Copying ${plural(due.length,'photo')} to the server`,esc(pcLine()));
-  if(today()<t.end)return box('Send photos to the server',`Opens ${esc(short(t.end))}, your last day.`);
-  return box(`${n} not on the server`,`They go to the folder ${esc(t.sr.no)}.`,`<button class="btn b2 wide" data-sendserver>${armed=='server'?`Tap again to send ${n}`:`Send ${n} to the server`}</button>`);
+  return t.cancelled?'':box(`Copying ${plural(left.length,'photo')} to the server`,esc(pcLine()));
 }
 // The report as it is in Kinesys. It is only read there, never changed.
 function erpReport(e){
@@ -951,7 +949,7 @@ document.addEventListener('click',async e=>{
     else if('sendpics'in d){stuck='';sendPhotos();render()}
     else if('srask'in d){if(!cur.srError&&armed!='sr'){armed='sr';render()}else{armed='';b.disabled=true;await store.save('trips',cur.id,{srAsk:new Date().toISOString(),srError:null})}}
     else if('srstop'in d){b.disabled=true;await store.save('trips',cur.id,{srAsk:null})}
-    else if('sendserver'in d){if(!cur.photoError&&armed!='server'){armed='server';render()}else{armed='';b.disabled=true;await store.save('trips',cur.id,{photoAsk:new Date().toISOString(),photoError:null})}}
+    else if('sendserver'in d){b.disabled=true;await store.save('trips',cur.id,{photoError:null})}
     else if('zip'in d){const was=b.textContent;b.disabled=true;try{await downloadAll(cur,b);toast('Photos downloaded')}catch{toast('The download stopped. Check your connection and try again.')}finally{b.disabled=false;b.textContent=was;last='';render()}}
     else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
     else if(d.form=='contact')openForm('contact',{});
