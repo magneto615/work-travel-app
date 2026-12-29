@@ -1,6 +1,6 @@
 // The go-between for the work computer, which asks here every few minutes. It connects outward only, so nothing on the
-// company server is opened up. Its key can do four things: ask what was confirmed in the app, get those photos, and
-// report a service report number or copied photos back. It cannot read anything else.
+// company server is opened up. Its key can ask what was confirmed in the app, get those photos, and send back
+// report numbers, copied photos and the service reports it read. It cannot read anything else.
 import postgres from "npm:postgres@3.4.7";
 
 const sql = postgres(Deno.env.get("SUPABASE_DB_URL")!, { max: 1, prepare: false, idle_timeout: 20 });
@@ -30,6 +30,39 @@ const due = async (t: Doc) => {
     .map((p) => ({ ...p, name: `${p.date} ${p.time}${all.some((o) => o.id !== p.id && o.date === p.date && o.time === p.time) ? " " + p.id.slice(-5) : ""}.jpg` }) as Doc);
 };
 
+// A service report read from the ERP. It belongs to a trip that already names it, or to the one trip it fits. A finished
+// one that fits no trip becomes a finished trip. Nothing the person typed in the app is changed.
+const words = (v: unknown) => String(v ?? "").toLowerCase().replace(/[^a-z0-9]/g, "");
+const days = (d: string, n: number) => new Date(Date.parse(d + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+const cut = (v: unknown, n: number) => String(v ?? "").slice(0, n);
+async function erp(r: Doc, at: string) {
+  const DAY = /^\d{4}-\d\d-\d\d$/;
+  if (!NUMBER.test(r?.number ?? "") || !Number.isInteger(r.id) || !DAY.test(r.date ?? "") || !Array.isArray(r.lines) || r.lines.length > 300) return "bad report";
+  const lines = r.lines.map((l: Doc) => ({ date: DAY.test(l.date ?? "") ? l.date : r.date, group: cut(l.group, 20), type: cut(l.type, 40), desc: cut(l.desc, 300), vendor: cut(l.vendor, 100),
+    from: cut(l.from, 5), to: cut(l.to, 5), amount: typeof l.amount === "number" ? l.amount : null, hours: typeof l.hours === "number" ? l.hours : null }));
+  const dates = lines.map((l: Doc) => l.date).sort(), start = dates[0] ?? r.date, end = dates.at(-1) ?? r.date, done = /submitted|confirmed|closed/i.test(r.status ?? "");
+  const sr = { no: r.number, id: r.id, status: cut(r.status, 30), done, at };
+  const id = "erp-" + r.number.slice(3), all = await trips();
+  let t = all.find((x) => x.sr?.no === r.number || x.sr?.id === r.id), what = "updated";
+  if (!t) {
+    const free = all.filter((x) => !x.sr?.no && x.source !== "erp" && (words(r.customer) && words(x.customer) === words(r.customer) || words(r.order) && words(x.so) === words(r.order))
+      && (done || lines.length ? x.start <= days(end, 3) && x.end >= days(start, -3) : x.end >= days(r.date, -60)));
+    if (free.length === 1) { t = free[0]; what = "linked"; }
+  }
+  if (!t) {
+    if (!done) return "waiting";
+    // One the person removed from the app stays away.
+    if ((await sql`select 1 from travel.docs where collection = 'trips' and id = ${id}`).length) return "removed";
+    t = { id };
+    await save("trips", id, { source: "erp", customer: cut(r.customer || "Service report " + r.number, 120), contact: cut(r.contact, 80), so: cut(r.order, 60), start, end, needs: { flight: false, hotel: false, car: false }, picks: {}, completed: true, createdAt: at });
+    what = "added";
+  }
+  const same = t.sr && t.sr.no === sr.no && t.sr.status === sr.status;
+  if (!same) await save("trips", t.id, { sr, srError: null });
+  await save("reports", t.id, { erp: { lines, notes: cut(r.notes, 20000), total: typeof r.total === "number" ? r.total : null } });
+  return what;
+}
+
 async function jobs() {
   const reports: Doc[] = [], photos: Doc[] = [];
   for (const t of await trips()) {
@@ -51,8 +84,13 @@ Deno.serve(async (q) => {
     if (q.method !== "POST" || !(await allowed(q.headers.get("x-pc-token") ?? ""))) return reply({ error: "not allowed" }, 401);
     const b = (await q.json()) as Doc, at = new Date().toISOString();
     if (b.action === "jobs") {
-      await save("settings", "workpc", { lastSeen: at, signedIn: b.signedIn !== false });
+      await save("settings", "workpc", { lastSeen: at, signedIn: b.signedIn !== false, create: b.create === true });
       return reply(await jobs());
+    }
+    if (b.action === "check") return reply({ ok: true });
+    if (b.action === "erp") {
+      const what = await erp(b.report ?? {}, at);
+      return reply({ what }, what === "bad report" ? 400 : 200);
     }
     const [t] = await trips(String(b.tripId ?? ""));
     if (!t) return reply({ error: "no such trip" }, 404);
