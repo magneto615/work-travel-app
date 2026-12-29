@@ -11,6 +11,7 @@ files, and never changes, submits or deletes a report.
     python job.py login     sign in to the ERP (the person does this; only the session cookie is saved)
     python job.py check     show what works, change nothing
     python job.py preview   show what the report sync would send, send nothing
+    python job.py create on|off   allow creating Draft reports that were confirmed in the app, or make the ERP read only again
     python job.py run       one run (the scheduled task does this)
 """
 import argparse
@@ -371,7 +372,8 @@ def setup(a):
     os.makedirs(DIR, exist_ok=True)
     private(DIR)
     conf = load(CONF) or {"key": secrets.token_hex(32)}
-    conf.update(erp=a.erp.rstrip("/"), folder=a.folder, api=a.api, employee=a.employee, since=a.since, create=False)
+    conf.update(erp=a.erp.rstrip("/"), folder=a.folder, api=a.api, employee=a.employee, since=a.since)
+    conf.setdefault("create", False)
     store(CONF, conf)
     private(CONF)
     print("Saved. Hash of this computer's key (not secret):")
@@ -398,6 +400,7 @@ def login():
 
 def check():
     conf = load(CONF)
+    print("creating reports:", "on" if conf.get("create") is True else "off (ERP is read only)")
     print("photo folder:", "ok" if os.path.isdir(conf["folder"]) else "NOT REACHABLE")
     try:
         Erp(conf["erp"]).get("/expenses")
@@ -431,11 +434,16 @@ def main():
     q.add_argument("--api", default=API)
     q.add_argument("--employee", required=True)
     q.add_argument("--since", default="2026-01-01")
+    sub.add_parser("create").add_argument("switch", choices=["on", "off"])
     for n in ("login", "check", "preview", "run"):
         sub.add_parser(n)
     a = p.parse_args()
     if a.cmd == "setup":
         return setup(a)
+    if a.cmd == "create":
+        store(CONF, {**load(CONF), "create": a.switch == "on"})
+        private(CONF)
+        return print("Creating reports is", a.switch)
     if a.cmd != "run":
         return {"login": login, "check": check, "preview": preview}[a.cmd]()
     h = logging.handlers.RotatingFileHandler(LOG, maxBytes=200000, backupCount=1, encoding="utf-8")

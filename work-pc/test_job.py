@@ -64,7 +64,7 @@ p = job("preview").stdout; ok("SR 26-007" in p and "Acme" not in p and "Inn" not
 sys.path.insert(0, HERE); import job as J
 try: J.Erp(B).create(); ok(False, "create refuses by itself")
 except J.Problem: ok(not E["posts"], "create refuses by itself")
-conf(create=True)
+ok("read only" in job("check").stdout, "check says read only"); job("create", "on"); ok(json.load(open(T + "/.worktravel/config.json"))["create"] is True and "reports: on" in job("check").stdout, "switch on")
 got = run([R("a")]); ok(got == [{"action": "report", "tripId": "a", "number": "SR 27-001", "id": 1}], "creates one Draft", got)
 ok(E["posts"] == [("/expenses/new", "csrf_token=tok&kind=service")], "sends only the New report form", E["posts"])
 got = run([R("a")]); ok(E["made"] == 1 and got[0]["number"] == "SR 27-001", "asked again: same Draft")
