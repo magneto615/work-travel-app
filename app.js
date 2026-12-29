@@ -373,18 +373,29 @@ function checklist(t){
   return st('To do',`<span class="m">${all.filter(x=>x.done).length} of ${all.length} done</span>`)+`<div class="folds"><div class="sec cks">${now.length?now.map(row).join(''):`<p class="m">Nothing to do ${s=='new'?'before you go':'right now'}.</p>`}<div class="own"><textarea id="n-todo" data-draft="todo${esc(t.id)}" rows="1" aria-label="New checklist item" placeholder="Add your own item">${esc(drafts['todo'+t.id]||'')}</textarea><button class="chkb" data-addtodo>Add</button></div></div>`+
     fold(t.id+'ckall',false,'Whole checklist','Before, during and after the trip',part('Before you go',go)+part('On the trip',on)+part('After you get back',after)+part('Your own',own),'sec cks')+'</div>';
 }
-// What you need in your hand on the road: times, confirmation numbers to copy, and the address.
 // The trip's contact in the contact list: at the trip's company first, otherwise the only person with that name.
 function whoIs(t){
   const n=plain(t.contact).trim();if(!n||!people)return null;
   const at=c=>c.people.find(p=>plain(p.name)==n),c=people.find(c=>c.id==t.companyId)||firm(t.customer),all=people.flatMap(c=>c.person&&plain(c.name)==n?[c]:c.people.filter(p=>plain(p.name)==n));
   return c&&at(c)||(all.length==1?all[0]:null);
 }
+// Who to call, and directions to the places the user drives to. A booked car goes back at its own address, which at
+// some airports is not at the terminal. Hotel and car addresses are on the bookings; without one, the name is looked up.
+const near=t=>(t.where||'').split(',').slice(1).map(x=>x.trim()).filter(x=>x&&!/^united states$/i.test(x)).join(', ');
+function places(t){
+  const h=books(t,'hotel'),c=books(t,'car').at(-1),out=[],add=(name,sub,to,jump)=>out.push({name,sub,to,jump});
+  if(t.where)add('Plant',t.where,t.where);
+  for(const b of h)add(b.title||'Hotel',b.address||near(t),b.address||[b.title,near(t)].filter(Boolean).join(', '));
+  if(!h.length&&t.hotelAddr)add('Hotel',t.hotelAddr,t.hotelAddr);
+  else if(ownHotel(t))add('Hotel','Add the one you booked','','hotelAddr');
+  if(c?.address)add('Airport car return',c.address,c.address);
+  else if(t.to)add('Airport',t.to,t.to+' airport');
+  return out;
+}
 function atHand(t){
-  const what=b=>(b.detail||'').split(/\.\s+/).map(x=>x.replace(/\.$/,'')).filter(x=>x&&!/^fare\b/i.test(x)).slice(0,2);
-  const rows=['flight','car','hotel'].flatMap(k=>books(t,k)).map(b=>`<div class="hand"><span><b>${esc(b.title)}</b>${what(b).map(x=>`<small>${esc(x)}</small>`).join('')}</span>${b.conf?`<button data-copyconf="${esc(b.conf)}" aria-label="Copy confirmation ${esc(b.conf)}">${esc(b.conf)}${icon('M9 9h11v11H9zM5 15H4V4h11v1')}</button>`:''}</div>`);
-  const p=whoIs(t),m=tel(p?.mobile),o=tel(p?.phone),call=[m&&['tel:'+m,o?'Mobile':'Call','mobile'],o&&['tel:'+o,m?'Office':'Call','phone'],m&&['sms:'+m.split(';')[0],'Text','text'],t.where&&['https://maps.apple.com/?q='+encodeURIComponent(t.where),'Map','maps']].filter(Boolean);
-  if(call.length||t.contact)rows.push(`<div class="hand who"><span><b>${esc(t.contact||'Customer site')}</b>${t.where?`<small>${esc(t.where)}</small>`:''}</span>${call.map(([u,l,i])=>`<a href="${esc(u)}" ${i=='maps'?'target="_blank" rel="noopener"':`aria-label="${l} ${esc(t.contact)}"`}>${icon(CI[i])}${l}</a>`).join('')}</div>`);
+  const p=whoIs(t),m=tel(p?.mobile),o=tel(p?.phone),call=[m&&['tel:'+m,o?'Mobile':'Call','mobile'],o&&['tel:'+o,m?'Office':'Call','phone'],m&&['sms:'+m.split(';')[0],'Text','text']].filter(Boolean),rows=[];
+  if(t.contact)rows.push(`<div class="hand who"><span><b>${esc(t.contact)}</b><small>${esc(p?.title||t.customer)}</small></span>${call.map(([u,l,i])=>`<a href="${esc(u)}" aria-label="${l} ${esc(t.contact)}">${icon(CI[i])}${l}</a>`).join('')}</div>`);
+  for(const x of places(t))rows.push(`<div class="hand"><span><b>${esc(x.name)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>${x.jump?`<button data-jump="${x.jump}">Add</button>`:`<a href="https://maps.apple.com/?daddr=${esc(encodeURIComponent(x.to))}&amp;dirflg=d" target="_blank" rel="noopener" aria-label="Directions to ${esc(x.name)}">${icon(CI.maps)}Directions</a>`}</div>`);
   return rows.length?st('At hand')+`<div class="sec">${rows.join('')}</div>`:'';
 }
 function tripTab(t){
@@ -392,7 +403,7 @@ function tripTab(t){
   const sub=[t.so||'No sales order yet',t.mie?`GSA ${usd(t.mie)} meals`:'',t.lodging?`${usd(t.lodging)} lodging`:''].filter(Boolean).join(', ').replace(/\.00/g,'');
   return claudeNotes(t)+(s=='new'&&!books(t).length?checklist(t)+atHand(t):atHand(t)+checklist(t))+st('Details',`<button class="txt" data-form="trip" data-id="${esc(t.id)}">Edit trip</button>`)+`<div class="folds">`+fold(t.id+'info',false,'Dates, sales order and rates',esc(sub),
     line('Leave',esc(short(t.start)))+line('On site',(d=>d.length?esc(short(d[0].date)+(d.length>1?' to '+short(d.at(-1).date):'')):'Not set')(tripDays(t).filter(d=>d.work))+(assumedNote(t)?`<small class="asm">${assumedNote(t)}</small>`:''))+line('Return',esc(short(t.end)))+
-    inp(t,'contact','Contact','Add contact')+inp(t,'so','Sales order or project','Add number')+inp(t,'mie','GSA meals per day','Add rate','inputmode="decimal"')+inp(t,'lodging','GSA lodging per night','Add rate','inputmode="decimal"'),'sec')+
+    inp(t,'contact','Contact','Add contact')+inp(t,'so','Sales order or project','Add number')+inp(t,'mie','GSA meals per day','Add rate','inputmode="decimal"')+inp(t,'lodging','GSA lodging per night','Add rate','inputmode="decimal"')+(ownHotel(t)?inp(t,'hotelAddr','Your hotel','Name or address'):''),'sec')+
     fold(t.id+'ask',false,'Notes for Claude',esc(!t.ask?'Anything Claude should know':t.ask.length>60?t.ask.slice(0,57).trim()+'…':t.ask),`<textarea id="i-ask" data-field="ask" aria-label="Notes for Claude" placeholder="Anything Claude should know">${esc(t.ask??'')}</textarea>`,'sec')+'</div>'+
   claudeNotes(t,true)+(s=='done'&&!t.completed?'':`<button class="txt mid" data-complete>${s=='done'?'Move back to '+TABS[group({...t,completed:false})][0]:'Move to Done'}</button>`);
 }
@@ -459,7 +470,7 @@ const lookup=(t,k)=>{const x=said(t,k);
     `<div class="ends"><button class="txt" data-form="booking" data-kind="${k}">Enter it yourself</button><button class="txt" data-unbooked="${k}">Not booked yet</button></div>`};
 function kindBlock(t,k,first){
   const bs=books(t,k),os=opts(t,k),p=picked(t,k),split=k=='flight'&&os.some(o=>o.leg);let h='',sum;
-  for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.conf?', confirmation <b>'+esc(b.conf)+'</b>':''}${b.emailed?'. Confirmed by email':''}</p>${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
+  for(const b of bs)h+=`<div class="bk"><div class="head"><h3>${esc(b.title)}</h3><span class="amt">${usd(b.total)}</span></div>${b.detail?`<p>${esc(b.detail)}</p>`:''}<p>Booked${b.emailed?'. Confirmed by email':''}</p>${b.conf?`<button class="chkb conf" data-copyconf="${esc(b.conf)}" aria-label="Copy confirmation ${esc(b.conf)}">${esc(b.conf)}${icon('M9 9h11v11H9zM5 15H4V4h11v1')}</button>`:''}${b.cancel?`<p class="m">${esc(b.cancel)}</p>`:''}<button class="txt" data-form="booking" data-id="${esc(b.id)}">Edit booking</button></div>`;
   if(said(t,k))return fold(t.id+k,true,KINDS[k],said(t,k).note?'Confirmation not found':'Looking for the confirmation',lookup(t,k),'sec');
   if(bs.length)sum=`Booked, ${usd(bs.reduce((n,b)=>n+(num(b.total)||0),0))}`;
   else if(!os.length){
@@ -623,7 +634,7 @@ const F={
   out:({needFlight,needHotel,needCar,...v},x)=>({...v,companyId:firm(v.customer)?.id||'',from:v.from.toUpperCase(),to:v.to.toUpperCase(),needs:{flight:needFlight,hotel:needHotel,car:needCar},...(x.id?{}:{picks:{},createdAt:new Date().toISOString()})})},
  booking:{title:x=>(x.id?'Edit ':'Add ')+KINDS[x.kind].toLowerCase()+' booking',col:'bookings',
   init:x=>{if(x.id)return x;const o=picked(cur,x.kind),n=gap(cur.start,cur.end);return{title:o?.title||'',detail:o?.detail||'',total:num(o?.est?null:o?.price),dropoff:x.kind=='car'?cur.carPlan?.drop||'':'',date:cur.start,vendor:{flight:'United Airlines',hotel:'Capital One Travel',car:'Hertz'}[x.kind],nights:n||1,arrive:o?.arrive||'',leave:o?.leave||'',...x}},
-  fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['dropoff','Car goes back (local time)','datetime-local',{only:'car'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
+  fields:[['title','What is booked','text',{req:1}],['detail','Details','text',{hint:'Times, room or pick-up and return'}],['vendor','Booked with','text',{half:1}],['conf','Confirmation number','text',{half:1}],['total','Total cost','money',{half:1,req:1}],['date','Date for the report','date',{half:1,req:1}],['nights','Nights','int',{only:'hotel',half:1}],['arrive','Lands at the customer (local time)','datetime-local',{only:'flight'}],['leave','Flight home leaves (local time)','datetime-local',{only:'flight'}],['dropoff','Car goes back (local time)','datetime-local',{only:'car'}],['address','Hotel address','text',{only:'hotel'}],['address','Where the car goes back','text',{only:'car'}],['cancel','Cancellation terms','text'],['receipt','I have the receipt','check']],out:v=>v},
  expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
   fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
  day:{title:x=>short(x.date),col:'days',init:x=>({...x,kind:tripDays(cur).find(d=>d.date==x.date)?.kind}),
@@ -730,7 +741,7 @@ async function remove(){
 /* ---------- Taps ---------- */
 // Opens the trip page at a question or a field.
 function jump(to){
-  const t=cur,f=['so','mie','lodging'].includes(to),here=location.hash==`#t-${t.id}`||location.hash==`#t-${t.id}-trip`;if(f)folds[t.id+'info']=true;
+  const t=cur,f=['so','mie','lodging','hotelAddr'].includes(to),here=location.hash==`#t-${t.id}`||location.hash==`#t-${t.id}-trip`;if(f)folds[t.id+'info']=true;
   const show=()=>{const e=f?$('#i-'+to):to=='ask'?$('.note.ask'):$('.dtabs');if(!e)return;e.scrollIntoView({block:f?'center':'start',behavior:'smooth'});if(f)e.focus({preventScroll:true})};
   if((f||to=='ask')&&!here){addEventListener('hashchange',()=>setTimeout(show),{once:true});location.hash=`t-${t.id}-trip`}else{last='';render();show()}
 }
