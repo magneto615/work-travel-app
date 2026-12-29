@@ -1,7 +1,7 @@
 @font-face{font-family:'Montserrat';font-weight:400 700;font-display:swap;src:url(fonts/montserrat.woff2) format('woff2')}
 @font-face{font-family:'Cormorant Garamond';font-weight:600;font-display:swap;src:url(fonts/cormorant-garamond-600.woff2) format('woff2')}
 :root{color-scheme:light;--bg:#f8f6f3;--card:#fff;--ink:#2b2b2b;--ink2:#3c3c3c;--soft:#8a8178;--line:#e2dcd4;--beige:#e8e3dd;--gold:#b8935a;--tint:#f1e8da;--link:#2b2b2b;--warn:#b42318;--hdr:calc(env(safe-area-inset-top) + 55px);--serif:"Cormorant Garamond",Georgia,serif;
---st-new:#2f6fde;--st-booking:#8b5cf6;--st-booked:#c27c0e;--st-trip:#0e8a7e;--st-report:#3f8f3a;--st-done:#8a8178}
+--st-new:#2f6fde;--st-booking:#8b5cf6;--st-booked:#c27c0e;--st-trip:#0e8a7e;--st-report:#3f8f3a;--st-done:#8a8178;--st-cancelled:#a83a2a}
 *{box-sizing:border-box;min-width:0;-webkit-tap-highlight-color:transparent}
 [hidden]{display:none!important}
 html{height:100%}
@@ -74,6 +74,7 @@ header .back{margin-left:-10px}
 .btn:disabled{opacity:.5}
 .txt{background:none;border:0;padding:10px 0;min-height:44px;font-size:13px;color:var(--ink);font-weight:600;text-align:start;text-decoration:underline;text-decoration-color:var(--gold);text-underline-offset:3px}
 .txt.mid{display:block;margin:10px auto;text-align:center;color:var(--soft);font-weight:400;font-size:14px;text-decoration-color:currentColor}
+.sec.fold.cancel{padding-top:14px}.cancel ul{margin:8px 0;padding-left:20px}.cancel p{margin-top:8px}.sec.cancel .bk+.bk{border-top:1px solid var(--line);padding-top:12px}
 .total{display:flex;justify-content:space-between;align-items:baseline;border-top:1px solid var(--ink);padding:12px 0;font-weight:600}
 .total span:last-child{font-size:20px;font-variant-numeric:tabular-nums}
 .notes{white-space:pre-wrap;overflow-wrap:anywhere}
