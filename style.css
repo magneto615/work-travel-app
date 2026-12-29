@@ -163,3 +163,12 @@ header h1{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;
 .fold.cks>div{gap:0}.cks .own{padding:10px 0}div.cks>.ck:first-child{border-top:0}a.btn{display:flex;align-items:center;justify-content:center;text-decoration:none}
 .cks .own{display:flex;gap:8px;align-items:center;width:100%}.cks .own textarea{flex:1;min-width:0;min-height:44px;height:44px;margin:0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;background:#fff;resize:none;font-size:16px}.cks .own .chkb{flex:none;height:44px;padding:0 18px;border:1px solid var(--line);border-radius:22px;background:#fff;font-size:14px;font-weight:600}
 .acts{display:flex;flex-wrap:wrap;gap:8px}
+
+.waits{margin:10px 0 0;border-color:var(--gold);box-shadow:inset 3px 0 0 var(--gold);padding:0 14px}.waits .row{min-height:44px;padding:9px 0;font-size:14px}.waits .row b{flex:1}.waits .row svg,.fix .row svg{width:18px;height:18px;color:var(--soft)}
+.note.ask{scroll-margin-top:calc(var(--hdr) + 70px)}
+.fixes{margin-top:6px}.fix{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line)}.fix .row{flex:1;border:0;min-height:52px;padding:8px 0}.fix .chkb{flex:none;min-height:44px;padding:0 14px;border:1px solid var(--line);border-radius:22px;background:#fff;font-size:13px;font-weight:600}
+.orow.big{display:block}.orow.big>button{display:grid;grid-template-columns:20px minmax(0,1fr) auto;column-gap:12px;row-gap:4px;width:100%;padding:12px 12px 4px;align-items:start}.orow.big>button>i{margin-top:1px}.orow.big>button>small{grid-column:2/-1}
+.under{display:flex;justify-content:flex-end;gap:6px;padding:0 6px 2px}.orow .under a,.orow .under .del{flex:none;display:flex;align-items:center;min-height:44px;padding:0 8px;font-size:13px;font-weight:600}
+.hand.who{flex-wrap:wrap;gap:8px}.hand.who>span{flex:1 0 100%}.hand.who>a{flex:1 1 0;justify-content:center;padding:0 6px}
+.btn.stick{position:sticky;bottom:calc(env(safe-area-inset-bottom) + 10px);z-index:1;box-shadow:0 0 0 10px var(--bg)}dialog .chkb{min-height:44px;padding:0 16px;border:1px solid var(--line);border-radius:22px;background:#fff;font-size:14px;font-weight:600}
+@media(min-width:1000px){.dt+.waits{margin-top:8px}}

@@ -17,7 +17,7 @@ async function http(path,body,token){
   return j;
 }
 const keep=j=>{session=j?.access_token?{token:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000,email:j.user?.email||session?.email||''}:null;mem('wt-session',session)};
-function signOut(){keep(null);people=null;rawContacts=[];cstate='';opened.clear();for(const c of COLS)data[c]={};
+function signOut(){keep(null);people=null;fresh=peeked=false;rawContacts=[];cstate='';opened.clear();for(const c of COLS)data[c]={};
   try{Object.keys(localStorage).filter(k=>k.startsWith('wt:')).forEach(k=>localStorage.removeItem(k))}catch{}
   state='signin';problem='';location.hash='';render()}
 const renew=()=>renewing??=http('/auth/v1/token?grant_type=refresh_token',{refresh_token:session.refresh}).then(keep,e=>{
@@ -27,6 +27,18 @@ async function rpc(name,body={}){
   if(Date.now()>session.until)await renew();
   try{return await http('/rest/v1/rpc/'+name,body,session.token)}
   catch(e){if(e.code!='signed_out')throw e;await renew();return http('/rest/v1/rpc/'+name,body,session.token)}
+}
+// Days saved without a signal: {id: fields}. They show in the app at once and are sent after the next good load.
+const unsent=()=>mem('wt:unsent')||{};
+const overlay=()=>{for(const[id,v]of Object.entries(unsent()))if(data.trips[v.tripId])data.days[id]={...data.days[id],...v,id}};
+function keepDay(id,v){mem('wt:unsent',{...unsent(),[id]:v});if(!unsent()[id])return false;overlay();return true}
+const sentDay=(id,v)=>{const u=unsent();if(v&&JSON.stringify(u[id])!=JSON.stringify(v))return;delete u[id];mem('wt:unsent',Object.keys(u).length?u:null)};
+let sending=false;
+async function sendDays(){
+  if(sending)return;sending=true;let n=0;
+  try{for(const[id,v]of Object.entries(unsent())){if(!data.trips[v.tripId])continue;await store.save('days',id,v);sentDay(id,v);n++}}catch{}
+  finally{sending=false}
+  if(n){last='';render();toast(n==1?'Your saved day was sent':'Your saved days were sent')}
 }
 const store={
   id:()=>Math.random().toString(36).slice(2,10)+Date.now().toString(36).slice(-4),
@@ -54,7 +66,7 @@ const store={
       const r=await rpc('app_load');pushKey=r.pushKey||'';
       if(w!=writes&&state=='ready')return;
       fillIn(r);mem('wt:docs',r.allowed?{docs:r.docs,pushKey,at:Date.now()}:null);
-      if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';
+      if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';if(r.allowed)setTimeout(sendDays);
     }catch(e){
       if(e?.code=='signed_out')state='signin';
       else{problem=explain(e);if(state!='ready')state='blocked'}
@@ -70,7 +82,7 @@ const explain=e=>({
   over_request_rate_limit:'Too many tries. Wait a few minutes.',
   email_address_invalid:'Check the email address.',validation_failed:'Check the email address and password.'
 }[e?.code]||'The database did not answer. Try again in a moment.');
-const fillIn=r=>{pushKey=r.pushKey||'';for(const c of COLS)data[c]={};for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id}};
+const fillIn=r=>{pushKey=r.pushKey||'';for(const c of COLS)data[c]={};for(const d of r.docs)if(data[d.collection])data[d.collection][d.id]={...d.data,id:d.id};overlay()};
 const list=(c,trip)=>Object.values(data[c]).filter(x=>x.tripId===trip);
 
 /* ---------- Helpers ---------- */
@@ -180,7 +192,26 @@ function report(t){
     parts.push(fmt(d.date,{month:'long',day:'numeric',year:'numeric'})+(d.title?' — '+d.title:'')+'\n'+[d.done,d.issues&&'Problems found: '+d.issues,d.settings&&'Settings: '+d.settings,d.recs&&'Recommendations: '+d.recs].filter(Boolean).join('\n'));
   }
   if(follow.length)parts.push('Follow-up items\n'+follow.map(f=>'- '+f).join('\n'));
-  return{time,exp,miss,notes:parts.join('\n\n'),total:cents(exp.reduce((s,l)=>s+(l.amount||0),0))};
+  return{time,exp,miss,fix:fixes(t,days,exp),notes:parts.join('\n\n'),total:cents(exp.reduce((s,l)=>s+(l.amount||0),0))};
+}
+// The missing items again, one row for each thing to open. A day's notes and hours are one row.
+function fixes(t,days,exp){
+  const out=[],now=today(),trip=(text,f)=>out.push({text,at:`data-jump="${f}"`});
+  if(!t.so)trip('Sales order or project number','so');
+  if(!t.mie)trip('GSA meal rate','mie');
+  if(!t.lodging&&(books(t,'hotel').length||perDiemHotel(t)))trip('GSA lodging rate','lodging');
+  for(const d of days)if(d.date<=now){const m=[];
+    if(d.work&&!noted(d))m.push('notes');
+    if(d.work&&!d.svc)m.push('service hours');
+    if((d.kind=='travel'||d.kind=='both')&&!d.trv)m.push('travel hours');
+    if(m.length)out.push({text:short(d.date),sub:(x=>x[0].toUpperCase()+x.slice(1))(m.join(', ').replace(/, ([^,]*)$/,' and $1')),at:`data-form="day" data-date="${d.date}"`});
+  }
+  for(const l of exp){if(!l.edit||l.perDiem)continue;const[k,id]=l.edit,x=data[k+'s'][id],name=x?.title||x?.desc||l.desc,at=`data-form="${k}" data-id="${esc(id)}"`;
+    if(k=='booking'&&x.kind=='hotel'&&t.lodging&&!num(x.nights))out.push({text:name,sub:'Number of nights',at});
+    if(l.amount==null)out.push({text:name,sub:'Amount',at});
+    if(!l.receipt)out.push({text:name,sub:'Receipt',at,got:k+'s:'+id});
+  }
+  return out;
 }
 const frozen=(t,r)=>JSON.stringify({customer:t.customer,contact:t.contact||'',so:t.so||'',time:r.time,expenses:r.exp.map(({edit,day,...l})=>l),notes:r.notes,total:r.total});
 /* ---------- Where a trip stands ---------- */
@@ -197,28 +228,38 @@ function status(t){
   return ks.some(k=>books(t,k).length||opts(t,k).length)?'booking':'new';
 }
 // What happens next: the words, the tab it is on, and whether it is the user's turn.
-function next(t){
+const next=t=>waits(t)[0]||calm(t);
+// Everything that waits on the user, most urgent first.
+function waits(t){
+  const now=today(),rep=data.reports[t.id],out=[],s=(text,tab,jump)=>out.push({text,tab,jump,you:true}),q=asks(t).length;
+  if(rep?.submitted||t.completed)return out;
+  const ask=()=>q&&s(q==1?'Claude has a question':`Claude has ${q} questions`,'trip','ask');
+  if(rep?.kinesys){s('Submit '+rep.kinesys+' in Kinesys','report');ask();return out}
+  if(rep?.body){ask();return out}
+  if(now>t.end){s('Review the report','report');ask();return out}
+  const open=needs(t).filter(k=>!books(t,k).length&&!said(t,k)),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1');
+  const ready=open.filter(k=>bookAsked(t,k)&&t.confirm?.[k]);
+  if(ready.length)s(`Tap yes in the chat to book your ${names(ready)}`,'bookings');
+  if(now>=t.start){const d=tripDays(t).find(d=>d.date==now);if(d?.work&&!noted(d))s("Add today's notes",'days')}
+  ask();
+  const choose=open.filter(k=>opts(t,k).length&&!picked(t,k));if(choose.length)s('Choose a '+names(choose),'bookings');
+  const mine=open.filter(k=>picked(t,k)&&!bookAsked(t,k));if(mine.length)s('Book your '+names(mine),'bookings');
+  const lost=needs(t).filter(k=>said(t,k)?.note);if(lost.length)s(`No confirmation found for your ${names(lost)}`,'bookings');
+  return out;
+}
+// Where the trip stands when nothing waits on the user.
+function calm(t){
   const now=today(),rep=data.reports[t.id],s=(text,tab,you)=>({text,tab,you});
-  if(asks(t).length)return s('Claude has a question','trip',true);
   if(rep?.submitted||t.completed)return s(rep?.kinesys?'Report '+rep.kinesys+' submitted':'Done','report');
-  if(rep?.kinesys)return s('Submit '+rep.kinesys+' in Kinesys','report',true);
   if(rep?.body)return s('Report approved, waiting to be filed','report');
-  if(now>t.end)return s('Review the report','report',true);
   const need=needs(t).filter(k=>!books(t,k).length),look=need.filter(k=>said(t,k)),open=need.filter(k=>!said(t,k)),names=a=>a.map(k=>KINDS[k].toLowerCase()).join(', ').replace(/, ([^,]*)$/,' and $1');
   if(now>=t.start){
     const d=tripDays(t).find(d=>d.date==now);
-    if(d?.work&&!noted(d))return s("Add today's notes",'days',true);
     if(!need.length)return s(`Day ${d?.n} of ${gap(t.start,t.end)+1}`,'trip');
   }
-  const choose=open.filter(k=>opts(t,k).length&&!picked(t,k));
-  if(choose.length)return s('Choose a '+names(choose),'bookings',true);
-  const ready=open.filter(k=>bookAsked(t,k)&&t.confirm?.[k]);
-  if(ready.length)return s(`Tap yes in the chat to book your ${names(ready)}`,'bookings',true);
-  const mine=open.filter(k=>picked(t,k)&&!bookAsked(t,k));
-  if(mine.length)return s('Book your '+names(mine),'bookings',true);
   const wait=open.filter(k=>bookAsked(t,k));
   if(wait.length)return s('Sent to Claude: '+names(wait),'bookings');
-  if(look.length)return s(look.some(k=>said(t,k).note)?`No confirmation found for your ${names(look)}`:`Looking for your ${names(look)} confirmation`,'bookings',look.some(k=>said(t,k).note));
+  if(look.length)return s(`Looking for your ${names(look)} confirmation`,'bookings');
   if(open.length)return s('Waiting for Claude to find options','bookings');
   const n=gap(now,t.start);return s('All booked. Leaves '+(n==1?'tomorrow':'in '+plural(n,'day')),'trip');
 }
@@ -285,7 +326,7 @@ function items(){
   const banner=you.length?`<button class="banner" data-go="t-${esc(you[0].id)}-${next(you[0]).tab}">${icon('M12 8v5M12 16.5v.1M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18')}<span>${you.length==1?`<b>${esc(you[0].customer)}</b>: ${esc(next(you[0]).text)}`:`<b>${you.length} trips</b> need you`}</span><b>Open ›</b></button>`:'';
   if(!list.length)return banner+`<div class="empty"><h2>${q?'No matches':tab=='new'?'No new trips':tab=='active'?'You are not on a trip':tab=='submit'?'Nothing to submit':'Nothing here yet'}</h2><p>${q?'Try a different search.':tab=='done'?'Trips move here once their report is submitted.':tab=='submit'?'Trips wait here after you get back, until the report is submitted.':tab=='active'?'A trip moves here the day you leave.':'Tap the plus button to add who you are visiting, where, and the dates.'}</p></div>`;
   return banner+list.map(t=>{const s=status(t),n=next(t),r=s=='new'?null:report(t);
-    return`<button class="card ${n.you?'you':''} ${cur?.id==t.id?'sel':''}" data-go="t-${esc(t.id)}-${n.you?n.tab:'trip'}"><span class="dot ${n.you?'on':''}"></span><span class="cb"><span class="ct"><b>${esc(t.customer)}</b><span>${esc(fmt(t.start,{month:'short',day:'numeric'}))}</span></span><span class="cs">${q||tab=='new'?pill(s):''}<span>${esc(route(t))}</span>${r?.total?`<span>${usd(r.total)}</span>`:''}</span><span class="cm">${esc(n.text)}</span></span></button>`}).join('')+(q?'':checkBar());
+    return`<button class="card ${n.you?'you':''} ${cur?.id==t.id?'sel':''}" data-go="t-${esc(t.id)}-${n.you?n.tab:'trip'}"><span class="dot ${n.you?'on':''}"></span><span class="cb"><span class="ct"><b>${esc(t.customer)}</b><span>${esc(fmt(t.start,{month:'short',day:'numeric'}))}</span></span><span class="cs">${q||tab=='new'?pill(s):''}<span>${esc(route(t))}</span>${r?.total?`<span>${usd(r.total)}</span>`:''}</span><span class="cm">${esc(n.text)}${(w=>w>1?`, and ${w-1} more`:'')(waits(t).length)}</span></span></button>`}).join('')+(q?'':checkBar());
 }
 const listView=()=>`<aside class="list"><div class="ctl"><input id="search" type="search" placeholder="Search customer, place, sales order" aria-label="Search trips" value="${esc(query)}"><div class="tabs" role="tablist">${Object.entries(TABS).map(([k,[l,f]])=>{const n=trips().filter(t=>f(group(t))).length;return`<button role="tab" data-tab="${k}" aria-selected="${k==tab}">${l}${n?`<span class="n">${n}</span>`:''}</button>`}).join('')}</div></div><div id="items">${items()}</div></aside>`;
 const st=(h,b='')=>`<div class="st"><h3>${h}</h3>${b}</div>`;
@@ -308,12 +349,12 @@ function claudeNotes(t,past){
 // and the user's own rows are in trips.todos.
 function checklist(t){
   const s=group(t),nights=gap(t.start,t.end)>0,r=report(t),rep=data.reports[t.id],c=t.checks||{},go=[],on=[],after=[];
-  const auto=(a,done,text,sub,tab)=>a.push({done:!!done,text,sub,tab}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
+  const auto=(a,done,text,sub,tab,jump)=>a.push({done:!!done,text,sub,tab,jump}),hand=(a,key,text,sub)=>a.push({done:!!c[key],text,sub,key});
   const how=k=>{const b=books(t,k);return b.length?b.map(x=>x.title+(x.conf?', '+x.conf:'')).join('; ')+(b.every(x=>x.emailed)?'. Confirmed by email':'. No confirmation email seen yet'):said(t,k)?said(t,k).note?'Confirmation email not found':'Looking for the confirmation email':bookAsked(t,k)?t.confirm?.[k]?'Waiting for your yes in the chat':'Sent to Claude':picked(t,k)?'Chosen, not booked':opts(t,k).length?'Options are ready':'No options yet'};
   for(const k of needs(t))auto(go,books(t,k).length,KINDS[k],how(k),'bookings');
   if(nights&&!needs(t).includes('hotel')){if(books(t,'hotel').length)auto(go,1,'Hotel',how('hotel'),'bookings');else hand(go,'hotel','Hotel',said(t,'hotel')?how('hotel'):'You are booking this yourself')}
-  auto(go,t.so,'Sales order or project number',t.so||'Needed for the service report','trip');
-  if(asks(t).length)auto(go,0,'Answer Claude',plural(asks(t).length,'question')+' above','trip');
+  auto(go,t.so,'Sales order or project number',t.so||'Needed for the service report','trip','so');
+  if(asks(t).length)auto(go,0,'Answer Claude',plural(asks(t).length,'question')+' above','trip','ask');
   if(needs(t).includes('flight')||books(t,'flight').length)hand(go,'checkin','Check in for your flight','Opens 24 hours before it leaves');
   const work=tripDays(t).filter(d=>d.work),n=work.filter(noted).length;
   if(work.length)auto(on,n==work.length,'Work notes for each day',`${n} of ${plural(work.length,'day')}`,'days');
@@ -322,9 +363,10 @@ function checklist(t){
   auto(after,bills.length&&have==bills.length,'Receipts',bills.length?`${have} of ${bills.length} saved`:'None yet','report');
   auto(after,rep?.body,'Approve the report','','report');
   auto(after,rep?.submitted||t.completed,'Submit it in Kinesys',rep?.kinesys||'','report');
-  const row=x=>{const i=`<i class="tick ${x.done?'on':''}">${x.done?icon('M5 12.5l4.5 4.5L19 7.5'):''}</i><span><b>${esc(x.text)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>`;
+  // A circle is for rows the user ticks. The rest open the place that settles them, and get a check mark once done.
+  const row=x=>{const own=x.key||x.own,mark=`<i class="tick ${x.done?'on':''}">${x.done?icon('M5 12.5l4.5 4.5L19 7.5'):''}</i>`,i=`${own?mark:''}<span><b>${esc(x.text)}</b>${x.sub?`<small>${esc(x.sub)}</small>`:''}</span>`;
     return x.key||x.own?`<div class="ck ${x.done?'done':''}"><button role="checkbox" aria-checked="${x.done}" ${x.own?`data-todo="${esc(x.own)}"`:`data-ck="${x.key}"`}>${i}</button>${x.own?`<button class="x" data-untodo="${esc(x.own)}" aria-label="Delete ${esc(x.text)}">${icon('M6 6l12 12M18 6L6 18')}</button>`:''}</div>`
-      :x.tab=='trip'?`<div class="ck ${x.done?'done':''}"><div>${i}</div></div>`:`<div class="ck ${x.done?'done':''}"><button data-go="t-${esc(t.id)}-${x.tab}">${i}${icon('M9 6l6 6-6 6')}</button></div>`};
+      :`<div class="ck ${x.done?'done':''}"><button ${x.jump?`data-jump="${x.jump}"`:`data-go="t-${esc(t.id)}-${x.tab}"`}>${i}${x.done?mark:icon('M9 6l6 6-6 6')}</button></div>`};
   // What is left for this part of the trip comes first. Everything else, done or for later, is one tap away.
   const own=(t.todos||[]).map(x=>({...x,own:x.id})),all=[...go,...on,...after,...own],now=[...(s=='new'?go:s=='active'?[...go.filter(x=>!x.key),...on]:after),...own].filter(x=>!x.done);
   const part=(name,a)=>a.length?`<p class="ckh">${name}</p>`+a.map(row).join(''):'';
@@ -332,10 +374,17 @@ function checklist(t){
     fold(t.id+'ckall',false,'Whole checklist','Before, during and after the trip',part('Before you go',go)+part('On the trip',on)+part('After you get back',after)+part('Your own',own),'sec cks')+'</div>';
 }
 // What you need in your hand on the road: times, confirmation numbers to copy, and the address.
+// The trip's contact in the contact list: at the trip's company first, otherwise the only person with that name.
+function whoIs(t){
+  const n=plain(t.contact).trim();if(!n||!people)return null;
+  const at=c=>c.people.find(p=>plain(p.name)==n),c=people.find(c=>c.id==t.companyId)||firm(t.customer),all=people.flatMap(c=>c.person&&plain(c.name)==n?[c]:c.people.filter(p=>plain(p.name)==n));
+  return c&&at(c)||(all.length==1?all[0]:null);
+}
 function atHand(t){
   const what=b=>(b.detail||'').split(/\.\s+/).map(x=>x.replace(/\.$/,'')).filter(x=>x&&!/^fare\b/i.test(x)).slice(0,2);
   const rows=['flight','car','hotel'].flatMap(k=>books(t,k)).map(b=>`<div class="hand"><span><b>${esc(b.title)}</b>${what(b).map(x=>`<small>${esc(x)}</small>`).join('')}</span>${b.conf?`<button data-copyconf="${esc(b.conf)}" aria-label="Copy confirmation ${esc(b.conf)}">${esc(b.conf)}${icon('M9 9h11v11H9zM5 15H4V4h11v1')}</button>`:''}</div>`);
-  if(t.where)rows.push(`<div class="hand"><span><b>${esc(t.contact||'Customer site')}</b><small>${esc(t.where)}</small></span><a href="https://maps.apple.com/?q=${esc(encodeURIComponent(t.where))}" target="_blank" rel="noopener">Map</a></div>`);
+  const p=whoIs(t),m=tel(p?.mobile),o=tel(p?.phone),call=[m&&['tel:'+m,o?'Mobile':'Call','mobile'],o&&['tel:'+o,m?'Office':'Call','phone'],m&&['sms:'+m.split(';')[0],'Text','text'],t.where&&['https://maps.apple.com/?q='+encodeURIComponent(t.where),'Map','maps']].filter(Boolean);
+  if(call.length||t.contact)rows.push(`<div class="hand who"><span><b>${esc(t.contact||'Customer site')}</b>${t.where?`<small>${esc(t.where)}</small>`:''}</span>${call.map(([u,l,i])=>`<a href="${esc(u)}" ${i=='maps'?'target="_blank" rel="noopener"':`aria-label="${l} ${esc(t.contact)}"`}>${icon(CI[i])}${l}</a>`).join('')}</div>`);
   return rows.length?st('At hand')+`<div class="sec">${rows.join('')}</div>`:'';
 }
 function tripTab(t){
@@ -357,7 +406,7 @@ const legText=o=>`${hm(o.depart)} – ${hm(o.arrive)}${(o.arrive||'').slice(0,10
 // Which sections are open. Until one is tapped, the first choice still to make is open and the rest are closed.
 const folds={};
 const fold=(key,open,title,sum,body,cls='')=>`<details class="fold ${cls}" data-fold="${esc(key)}" ${folds[key]??open?'open':''}><summary><span><b>${title}</b>${sum?`<small>${sum}</small>`:''}</span>${icon('M6 9l6 6 6-6')}</summary><div>${body}</div></details>`;
-const optRow=(o,on,main,sub,price)=>{const u=https(o.url);return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}<button class="del" data-delopt="${esc(o.id)}" aria-label="Delete ${esc(o.title)}">${icon('M6 6l12 12M18 6L6 18')}</button></div>`};
+const optRow=(o,on,main,sub,price)=>{const u=https(o.url);if(!o.leg)return`<div class="orow big ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b></span>${price?`<span class="amt">${price}</span>`:''}${sub?`<small>${sub}</small>`:''}</button><div class="under">${u?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}<button class="del" data-delopt="${esc(o.id)}" aria-label="Delete ${esc(o.title)}">Delete</button></div></div>`;return`<div class="orow ${on?'on':''}"><button data-pick="${esc(o.id)}" aria-pressed="${on}"><i></i><span><b>${main}</b>${sub?`<small>${sub}</small>`:''}</span>${price?`<span class="amt">${price}</span>`:''}</button>${u&&!o.leg?`<a href="${esc(u)}" target="_blank" rel="noopener" aria-label="View ${esc(o.title)}">View</a>`:''}<button class="del" data-delopt="${esc(o.id)}" aria-label="Delete ${esc(o.title)}">${icon('M6 6l12 12M18 6L6 18')}</button></div>`};
 function flightLegs(t){
   const out=pickOne(t,'flightOut'),back=pickOne(t,'flightBack'),f=fare(t,out,back),est=x=>x?usd0(num(x.price))+(x.est?' est.':''):'Not checked';
   const low=o=>{const a=legs(t,'back').map(b=>fare(t,o,b)).filter(x=>x?.price!=null).sort((x,y)=>x.price-y.price)[0];return a?'from '+usd0(num(a.price)):''};
@@ -420,7 +469,7 @@ function kindBlock(t,k,first){
     const half=split&&!p&&(pickOne(t,'flightOut')||pickOne(t,'flightBack'));
     sum=p?esc(p.title)+(p.price!=null?', '+usd(num(p.price))+(p.est?' est.':''):''):half?`Choose the ${pickOne(t,'flightOut')?'returning':'departing'} flight`:k=='flight'?'Choose your flights':`Choose from ${os.length}`;
     if(split)h=flightLegs(t);
-    else h=(k=='car'?carPlan(t):'')+`<div class="olist">${os.map(o=>optRow(o,p?.id==o.id,esc(o.title),esc([o.detail,o.priceNote].filter(Boolean).join('. ')),usd(num(o.price)))).join('')}</div>`;
+    else h=(k=='car'?carPlan(t):'')+`<div class="olist">${os.map(o=>optRow(o,p?.id==o.id,esc(o.title),esc([o.detail,o.priceNote].filter(Boolean).map(x=>x.replace(/\.\s*$/,'')).join('. ')),usd(num(o.price)))).join('')}</div>`;
     if(p)h+=k=='flight'?(u=>`<p>${u?'This opens Google Flights with your flights chosen. Tap Continue next to United and pay there. ':''}United does not allow Claude to book, so you book this one. Take regular Economy, not Basic, use the United Explorer card for the free checked bag, and pick window seats.</p>${u?`<a class="btn wide" href="${esc(u)}" target="_blank" rel="noopener">Book with United</a>`:''}<button class="chkb" data-booked="flight">I booked it</button><p class="m">Then Claude finds the confirmation in your email and fills in the booking.</p>`)(split?flightLink(t,pickOne(t,'flightOut'),pickOne(t,'flightBack')):'')
       :bookIt(t,k,p);
   }
@@ -431,7 +480,7 @@ const bookingsTab=t=>{const ks=needs(t),open=ks.filter(k=>!books(t,k).length),fi
   return all.length||ownHotel(t)?`<div class="folds">${all.map(k=>kindBlock(t,k,k==first)).join('')}${ownHotel(t)?hotelBlock(t):''}</div>`:'<div class="empty"><p>This trip needs no flight, hotel or car. Change that with Edit trip.</p></div>'};
 const daysTab=t=>st('Each day')+(assumedNote(t)?`<p class="asm">Work days are ${assumedNote(t).toLowerCase()}. <button class="txt" data-form="trip" data-id="${esc(t.id)}">Change</button></p>`:'')+`<div class="sec">${tripDays(t).map(d=>{const late=d.work&&d.date<=today()&&!noted(d);
   const hrs=[d.svc&&`${d.svc} h service`,d.trv&&`${cents(d.trv)} h travel`].filter(Boolean).join(', ');
-  return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late?'warn':''}">${noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
+  return`<button class="row" data-form="day" data-date="${d.date}"><span><b>${esc(short(d.date))}${d.title?': '+esc(d.title):''}</b><small>${DAYK[d.kind]}${hrs?', '+hrs:''}</small></span><small class="${late||unsent()[t.id+'_'+d.date]?'warn':''}">${unsent()[t.id+'_'+d.date]?'Not sent yet':noted(d)?'Notes saved':late?'Needs notes':d.work?'No notes yet':''}</small></button>`}).join('')}</div><p class="m">Tap a day to enter hours and notes. Your keyboard's microphone button works in every notes box.</p>`;
 function reportTab(t){
   const r=report(t),rep=data.reports[t.id],same=rep?.body===frozen(t,r),over=today()>=t.end;
   let h='';
@@ -439,9 +488,9 @@ function reportTab(t){
   else if(rep?.body)h+=`<div class="sec p" style="margin-top:14px"><h3>${same?'You approved this report':'This changed after you approved it'}</h3><p style="margin-top:6px">${same?'Claude files the approved version in Kinesys as a draft, from your PC. '+esc(claudeLine()):'Approve it again so Claude files the current version.'}</p></div>`;
   const row=l=>`<button class="row" ${l.edit?`data-form="${l.edit[0]}" data-id="${esc(l.edit[1])}"`:`data-form="day" data-date="${l.day}"`}><span><b>${esc(l.desc)}</b><small>${esc([short(l.date),l.code,l.vendor].filter(Boolean).join(', '))}</small>${l.note?`<small>${esc(l.note)}</small>`:''}${l.perDiem||l.receipt?'':'<small class="warn">Receipt missing</small>'}</span><span class="amt">${usd(l.amount)}</span></button>`;
   const meals=r.exp.filter(l=>l.code=='T5'),rest=r.exp.filter(l=>l.code!='T5'),part=meals.filter(l=>l.amount<cents(t.mie)).length;
-  if(!rep?.kinesys){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.miss.length?`<p>Still missing:</p><ul>${r.miss.map(m=>`<li>${esc(m)}</li>`).join('')}</ul>`:'<p>Nothing is missing.</p>');
+  if(!rep?.kinesys){h+=st(over?'Approve':'Before you can approve')+`<div class="sec p">`+(r.fix.length?`<p>Still missing. Tap one to fill it in.</p><div class="fixes">${r.fix.map(m=>`<div class="fix"><button class="row" ${m.at}><span><b>${esc(m.text)}</b>${m.sub?`<small>${esc(m.sub)}</small>`:''}</span>${m.got?'':icon('M9 6l6 6-6 6')}</button>${m.got?`<button class="chkb" data-got="${esc(m.got)}" aria-label="I have the receipt for ${esc(m.text)}">I have it</button>`:''}</div>`).join('')}</div>`:'<p>Nothing is missing.</p>');
     if(!over)h+=`<p class="m" style="margin-top:10px">Opens ${esc(short(t.end))}, your last day.</p>`;
-    else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.miss.length?`Approve with ${plural(r.miss.length,'item')} missing`:'Approve report'}</button>`;
+    else if(!same)h+=`<button class="btn wide" data-approve>${armed=='approve'?'Tap again to approve':r.fix.length?`Approve with ${plural(r.fix.length,'item')} missing`:'Approve report'}</button>`;
     h+='</div>'}
   h+=st('Expenses','<button class="txt" data-form="expense">Add expense</button>')+`<div class="sec">${rest.map(row).join('')}`+
   (meals.length?`<details class="meals" data-fold="${esc(t.id)}meals" ${folds[t.id+'meals']?'open':''}><summary class="row"><span><b>Per diem meals, ${plural(meals.length,'day')}</b><small>${part?`${meals.length-part} full, ${part} at 75%`:'All at the full GSA rate'}</small></span><span class="amt">${usd(meals.reduce((n,l)=>n+l.amount,0))}</span>${icon('M6 9l6 6 6-6')}</summary>${meals.map(row).join('')}</details>`:'')+
@@ -453,19 +502,19 @@ function reportTab(t){
 }
 const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],report:['Report',reportTab]};
 function tripView(t,dt){
-  const n=next(t);
-  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p><p class="now">${esc(n.text)}</p></div></div><nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${n.you&&n.tab==k&&k!=dt?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
+  const n=next(t),w=waits(t);
+  return`<div class="dt"><div><p class="m">${esc(route(t))}, ${esc(span(t))}</p>${w.length?'':`<p class="now">${esc(n.text)}</p>`}</div></div>${w.length?`<div class="sec waits">${w.map(x=>`<button class="row" ${x.jump?`data-jump="${x.jump}"`:x.tab==dt?`data-jump="${x.tab}"`:`data-go="t-${esc(t.id)}-${x.tab}"`}><b>${esc(x.text)}</b>${icon('M9 6l6 6-6 6')}</button>`).join('')}</div>`:''}<nav class="dtabs">${Object.entries(DT).map(([k,[l]])=>`<a href="#t-${esc(t.id)}-${k}" ${k==dt?'aria-current="page"':''}>${l}${k!=dt&&w.some(x=>x.tab==k)?'<i></i>':''}</a>`).join('')}</nav>${DT[dt][1](t)}`;
 }
 /* ---------- Contacts, laid out like the Kinesys phone app: companies with their people inside ---------- */
-let people=null,cstate='',cquery='',climit=60;const opened=new Set();
+let people=null,fresh=false,peeked=false,cstate='',cquery='',climit=60;const opened=new Set();
 async function loadContacts(){
-  if(cstate=='loading')return;cstate='loading';const kept=!people&&mem('wt:contacts');if(kept)merge(kept);last='';render();
+  if(cstate=='loading')return;cstate='loading';const kept=!people&&mem('wt:contacts');if(kept)merge(kept);if(location.hash=='#contacts')last='';render();
   try{const all=[];let after='',rows;
     do{rows=await store.contacts(after);all.push(...rows);after=rows.at(-1)?.id}while(rows.length==300);
-    const got=all.map(r=>({...r.data,id:r.id}));merge(got);cstate='';mem('wt:contacts',got);
+    const got=all.map(r=>({...r.data,id:r.id}));merge(got);cstate='';fresh=true;mem('wt:contacts',got);
     const el=document.activeElement;if(form&&el?.dataset.sug)suggest(el);
   }catch(e){cstate=explain(e)}
-  last='';render();
+  if(location.hash=='#contacts')last='';render();
 }
 // Contacts are add-only: what the user adds is kept as separate 'addition' documents, shown on top of the
 // copy from Kinesys. An addition only ever fills a blank; it never replaces or removes anything.
@@ -536,9 +585,11 @@ function render(){
   if(down){due=true;return}due=false;
   const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
   if(typing()&&state=='ready')return;
+  // A trip shows its contact's phone, so it uses the contacts kept on this phone, or loads them once.
+  if(cur&&state=='ready'&&!people&&!peeked){peeked=true;const kept=mem('wt:contacts');kept?merge(kept):setTimeout(()=>cstate||loadContacts())}
   let h=gate();
   const page=location.hash=='#contacts',refresh=`${page||cur||location.hash=='#settings'?'':checkBtn()}<button data-refresh aria-label="Refresh">${icon('M20 12a8 8 0 1 1-2.3-5.6M20 4v5h-5')}</button>`;
-  if(!h&&page){if(!people&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
+  if(!h&&page){if(!fresh&&!cstate)setTimeout(loadContacts);h=head(refresh,'Contacts')+contactsView()+`<button class="fab" data-form="contact" aria-label="Add contact">${icon('M12 5v14M5 12h14')}</button>`+dock()}
   if(!h&&location.hash=='#settings')h=head(refresh,'Settings')+settingsView()+dock();
   if(!h)h=head(refresh,cur?esc(cur.customer):'Travel')+(problem?`<p class="m warn" style="padding:8px 16px">${esc((problem==explain({code:'offline'})?'No connection.':problem)+` Showing your trips as of ${at(mem('wt:docs')?.at||Date.now())}.`)}</p>`:'')+
     `<div class="split">${listView()}<main id="detail">${cur?tripView(cur,m[2]||'trip'):''}</main><div class="empty pick"><h2>Pick a trip</h2><p>Its details open here.</p></div></div><button class="fab" data-form="trip" aria-label="Add trip">${icon('M12 5v14M5 12h14')}</button>`+dock();
@@ -576,7 +627,7 @@ const F={
  expense:{title:x=>x.id?'Edit expense':'Add expense',col:'expenses',init:x=>({date:today()>=cur.start&&today()<=cur.end?today():cur.start,code:'T7',...x}),
   fields:[['code','Type','select',{of:CODES}],['desc','Description','text',{req:1}],['vendor','Vendor','text'],['amount','Amount','money',{half:1,req:1}],['date','Date','date',{half:1,req:1}],['receipt','I have the receipt','check']],out:v=>v},
  day:{title:x=>short(x.date),col:'days',init:x=>({...x,kind:tripDays(cur).find(d=>d.date==x.date)?.kind}),
-  fields:[['kind','Type of day','select',{of:DAYK}],['outFrom','Travel there, start','time',{half:1}],['outTo','End','time',{half:1}],['svcFrom','Service, start','time',{half:1}],['svcTo','End','time',{half:1}],['backFrom','Travel back, start','time',{half:1}],['backTo','End','time',{half:1}],['tz','Enter both ends of a trip in the same time zone.','note'],['title','Short title for the day','text',{hint:'Such as Commissioning, or Startup and training'}],['done','What did you do?','area'],['issues','Problems found and how you fixed them','area'],['settings','Settings or logins you set up','area'],['recs','Recommendations','area'],['follow','Follow-up items','area',{hint:'One on each line'}]],
+  fields:[['kind','Type of day','select',{of:DAYK}],['done','What did you do?','area',{when:'work'}],['hrs','','hours'],['svcFrom','Service, start','time',{half:1,when:'work'}],['svcTo','End','time',{half:1,when:'work'}],['outFrom','Travel there, start','time',{half:1,when:'travel'}],['outTo','End','time',{half:1,when:'travel'}],['backFrom','Travel back, start','time',{half:1,when:'travel'}],['backTo','End','time',{half:1,when:'travel'}],['tz','Enter both ends of a trip in the same time zone.','note',{when:'travel'}],['title','Short title for the day','text',{more:1,hint:'Such as Commissioning, or Startup and training'}],['issues','Problems found and how you fixed them','area',{more:1}],['settings','Settings or logins you set up','area',{more:1}],['recs','Recommendations','area',{more:1}],['follow','Follow-up items','area',{more:1,hint:'One on each line'}]],
   check:v=>[['outFrom','outTo'],['svcFrom','svcTo'],['backFrom','backTo']].some(([a,b])=>!v[a]!=!v[b])?'Enter both a start and an end time.':'',out:v=>v}
 };
 // Suggestions while typing: companies for the customer, their people for the contact. Any other name is still fine.
@@ -622,21 +673,32 @@ function tapDay(r,d){
   else{B.value=d;shutCal(r);r.querySelector('.rbtn').focus()}
   mem(dkey(form),raw());
 }
+// The latest earlier day with service hours, offered with one tap. Nothing is filled in until it is tapped.
+const lastHours=date=>tripDays(cur).filter(d=>d.date<date&&d.svc).at(-1);
+// Travel or service boxes that don't fit the type of day are hidden, unless they already hold something.
+function fitDay(){
+  if(form?.type!='day')return;const k=$('#f-kind').value,on={work:k=='service'||k=='both',travel:k=='travel'||k=='both'},full={};
+  for(const w of['work','travel'])full[w]=[...dlg.querySelectorAll(`[data-when=${w}] :is(input,textarea)`)].some(e=>e.value);
+  for(const e of dlg.querySelectorAll('[data-when]'))e.hidden=!on[e.dataset.when]&&!full[e.dataset.when];
+}
+dlg.addEventListener('change',e=>{if(e.target.id=='f-kind')fitDay()});
 const dkey=f=>`wt:${f.type}:${f.trip||''}:${f.x.id||f.x.date||f.x.kind||(f.x.co?f.x.co+f.x.who:'new')}`;
 const fieldsOf=f=>F[f.type].fields.filter(([n,,,o])=>(!o?.only||o.only==f.x.kind)&&!(o?.blank&&f.x.has.includes(n)));
 function openForm(type,x,vals){
   filled={};const f=form={type,x,trip:['trip','contact','details'].includes(type)?'':cur.id},S=F[type],draft=vals||mem(dkey(f)),v={...S.init(x),...draft};
   const one=([n,l,ty,o={}])=>{
     const a=`id="f-${n}" name="${n}"`,lab=esc(l)+(o.hint?`<small>${esc(o.hint)}</small>`:''),val=v[n]??'';
-    if(ty=='note')return`<p class="m">${lab}</p>`;
+    const w=o.when?`data-when="${o.when}"`:'';
+    if(ty=='note')return`<p class="m" ${w}>${lab}</p>`;
+    if(ty=='hours'){const h=!v.svcFrom&&!v.svcTo&&lastHours(x.date);return h?`<div data-when="work"><button type="button" class="chkb" data-usehours="${esc(h.svcFrom+'|'+h.svcTo)}">Same hours as ${esc(fmt(h.date,{weekday:'short'}))}, ${clock(h.svcFrom)} to ${clock(h.svcTo)}</button></div>`:''}
     if(ty=='inrange')return'';if(ty=='range')return rangeField(n,o,v);
     if(ty=='check')return`<label class="chk"><input type="checkbox" ${a} ${val?'checked':''}>${lab}</label>`;
     const c=ty=='area'?`<textarea ${a}>${esc(val)}</textarea>`:ty=='select'?`<select ${a}>${Object.entries(o.of).map(([k,t])=>`<option value="${k}" ${k==val?'selected':''}>${esc(t)}</option>`).join('')}</select>`:`<input ${a} ${ty=='money'?'type="text" inputmode="decimal"':ty=='int'?'type="text" inputmode="numeric"':`type="${ty}"`} value="${esc(val)}" ${n=='from'||n=='to'?'maxlength="3" autocapitalize="characters"':''} autocomplete="off" ${o.sug?`data-sug="${o.sug}"`:''}>`;
-    return o.sug?`<div class="sug"><label for="f-${n}">${lab}</label>${c}<div class="sugs"></div></div>`:`<label class="${o.half?'half':''}">${lab}${c}</label>`};
-  dlg.innerHTML=`<form novalidate><div class="top"><h2>${esc(S.title(x))}</h2><button type="button" class="txt" data-close>Close</button></div>${draft?'<p>Your unsaved changes are back. <button type="button" class="txt" data-discard>Discard them</button></p>':''}${(all=>{const more=all.filter(f=>f[3]?.more);return all.filter(f=>!f[3]?.more).map(one).join('')+(more.length?`<details ${x.id?'open':''}><summary>More details (optional)</summary><div>${more.map(one).join('')}</div></details>`:'')})(fieldsOf(f))}<p class="warn" id="err" role="alert"></p><button class="btn" id="save">Save</button>${x.id&&type!='day'?`<button type="button" class="txt warn" data-del>Delete this ${type}</button>`:''}</form>`;
-  if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
+    return o.sug?`<div class="sug"><label for="f-${n}">${lab}</label>${c}<div class="sugs"></div></div>`:`<label class="${o.half?'half':''}" ${w}>${lab}${c}</label>`};
+  dlg.innerHTML=`<form novalidate><div class="top"><h2>${esc(S.title(x))}</h2><button type="button" class="txt" data-close>Close</button></div>${draft?'<p>Your unsaved changes are back. <button type="button" class="txt" data-discard>Discard them</button></p>':''}${(all=>{const more=all.filter(f=>f[3]?.more);return all.filter(f=>!f[3]?.more).map(one).join('')+(more.length?`<details ${(type=='day'?more.some(f=>v[f[0]]):x.id)?'open':''}><summary>${type=='day'?'Title, problems, settings and follow-ups':'More details (optional)'}</summary><div>${more.map(one).join('')}</div></details>`:'')})(fieldsOf(f))}<p class="warn" id="err" role="alert"></p><button class="btn ${type=='day'?'stick':''}" id="save">Save</button>${x.id&&type!='day'?`<button type="button" class="txt warn" data-del>Delete this ${type}</button>`:''}</form>`;
+  fitDay();if(!dlg.open)dlg.showModal();dlg.scrollTop=0;
 }
-const raw=()=>Object.fromEntries(fieldsOf(form).filter(f=>f[2]!='note').map(([n,,ty])=>{const e=$('#f-'+n);return[n,ty=='check'?e.checked:e.value.trim()]}));
+const raw=()=>Object.fromEntries(fieldsOf(form).filter(f=>!['note','hours'].includes(f[2])).map(([n,,ty])=>{const e=$('#f-'+n);return[n,ty=='check'?e.checked:e.value.trim()]}));
 function closeForm(saved){if(saved)mem(dkey(form),null);else if(mem(dkey(form)))toast('Your unsaved changes are kept for next time.');form=null;armed='';dlg.close()}
 dlg.addEventListener('cancel',e=>{e.preventDefault();closeForm()});
 dlg.addEventListener('input',e=>{mem(dkey(form),raw());if(e.target.dataset.sug)suggest(e.target)});
@@ -652,17 +714,26 @@ dlg.addEventListener('submit',async e=>{
   try{
     const moved=f.type=='trip'&&f.x.id&&(v.start!=f.x.start||v.end!=f.x.end)&&Object.keys(KINDS).some(k=>opts(f.x,k).length&&!books(f.x,k).length);
     const out=S.out(v,f.x),isDay=f.type=='day',id=isDay?f.trip+'_'+f.x.date:f.x.id||(f.newId??=store.id());
-    if(f.x.id)await store.save(S.col,id,out);
+    if(f.x.id)await store.save(S.col,id,isDay?{...out,tripId:f.trip,date:f.x.date}:out);
     else await store.save(S.col,id,{id,...out,...(f.trip?{tripId:f.trip}:{}),...(isDay?{date:f.x.date}:{}),...(f.type=='booking'?{kind:f.x.kind}:{})});
     if(S.col=='contacts'){merge([...rawContacts,{id,...out}]);last='';render()}
-    closeForm(true);toast(moved?'Dates changed. Old options were cleared.':'Saved');if(moved)store.load();if(f.type=='trip'&&!f.x.id){tab=group(data.trips[id]);location.hash='t-'+id;last='';render()}
-  }catch(e){err.textContent=fail(e);b.disabled=false;b.textContent='Save'}
+    if(isDay)sentDay(id);closeForm(true);toast(moved?'Dates changed. Old options were cleared.':'Saved');if(moved)store.load();if(f.type=='trip'&&!f.x.id){tab=group(data.trips[id]);location.hash='t-'+id;last='';render()}
+  }catch(e){
+    // No signal: a day's notes wait on this phone and go out by themselves later.
+    if(f.type=='day'&&['offline','server'].includes(e?.code)&&keepDay(f.trip+'_'+f.x.date,{...S.out(v,f.x),date:f.x.date,tripId:f.trip})){closeForm(true);last='';render();toast('Saved on this phone. It will be sent when you have a signal.');return}
+    err.textContent=fail(e);b.disabled=false;b.textContent='Save'}
 });
 async function remove(){
   const f=form;await store.hide(F[f.type].col,f.x.id);closeForm(true);if(f.type=='trip')location.hash='';toast('Deleted');
 }
 
 /* ---------- Taps ---------- */
+// Opens the trip page at a question or a field.
+function jump(to){
+  const t=cur,f=['so','mie','lodging'].includes(to),here=location.hash==`#t-${t.id}`||location.hash==`#t-${t.id}-trip`;if(f)folds[t.id+'info']=true;
+  const show=()=>{const e=f?$('#i-'+to):to=='ask'?$('.note.ask'):$('.dtabs');if(!e)return;e.scrollIntoView({block:f?'center':'start',behavior:'smooth'});if(f)e.focus({preventScroll:true})};
+  if((f||to=='ask')&&!here){addEventListener('hashchange',()=>setTimeout(show),{once:true});location.hash=`t-${t.id}-trip`}else{last='';render();show()}
+}
 document.addEventListener('click',async e=>{
   const b=e.target.closest('button');if(!b)return;const d=b.dataset;
   if(armed=='approve'&&!('approve'in d)){armed='';render()}
@@ -676,7 +747,7 @@ document.addEventListener('click',async e=>{
     else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
     else if(d.form=='contact')openForm('contact',{});
     else if(d.form=='details'){const c=people.find(x=>x.id==d.c),p=d.p===''?c:c.people[d.p];openForm('details',{co:c.id,company:c.person?'':c.name,who:p==c&&!c.person?'':p.name,pid:p.pid||'',has:CF.map(f=>f[0]).filter(f=>p[f])})}
-    else if(d.form=='trip'&&!people&&!cstate){loadContacts();openForm('trip',d.id?{...data.trips[d.id],id:d.id}:{})}
+    else if(d.form=='trip'&&!fresh&&!cstate){loadContacts();openForm('trip',d.id?{...data.trips[d.id],id:d.id}:{})}
     else if(d.form){const c=F[d.form].col;openForm(d.form,d.form=='day'?{...data.days[cur.id+'_'+d.date],date:d.date}:d.id?{...data[c][d.id],id:d.id}:d.kind?{kind:d.kind}:{})}
     else if(d.hit)takeHit(b);
     else if('range'in d){const r=b.closest('.range');r.classList.contains('open')?shutCal(r):drawCal(r)}
@@ -706,8 +777,11 @@ document.addEventListener('click',async e=>{
       await Promise.all(ids.map(i=>store.hide('options',i)));toast(ids.length>1?'Options deleted':'Option deleted')}
     else if(d.relook){b.disabled=true;await store.save('trips',cur.id,{relook:{at:new Date().toISOString(),why:'asked',kinds:[...new Set([...(cur.relook?.kinds||[]),d.relook])]}});toast('Claude will look up new options')}
     else if(d.pick){const o=data.options[d.pick],k=o.leg?o.leg=='out'?'flightOut':'flightBack':o.kind,on=cur.picks?.[k]!=o.id;b.disabled=true;if(o.leg)delete folds[cur.id+o.leg];else if(on)delete folds[cur.id+o.kind];await store.save('trips',cur.id,{picks:{...cur.picks,[k]:on?o.id:null},...(cur.byClaude?.[k]?{byClaude:{...cur.byClaude,[k]:null},confirm:{...cur.confirm,[k]:null}}:{})})}
+    else if(d.got){const[c,id]=d.got.split(':');b.disabled=true;await store.save(c,id,{receipt:true});toast('Receipt marked as saved')}
+    else if('usehours'in d){const[a,z]=d.usehours.split('|');$('#f-svcFrom').value=a;$('#f-svcTo').value=z;mem(dkey(form),raw());b.hidden=true}
+    else if(d.jump)jump(d.jump);
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
-    else if('out'in d){b.disabled=true;await deviceOff().catch(()=>{});signOut()}
+    else if('out'in d){if(Object.keys(unsent()).length&&armed!='out'){armed='out';b.textContent='Tap again to lose unsent notes';toast('Some day notes have not been sent yet.');return}armed='';b.disabled=true;await deviceOff().catch(()=>{});signOut()}
     else if('check'in d){b.disabled=true;await store.checkNow();setTimeout(()=>store.load(),4000)}
     else if('pushon'in d){b.disabled=true;await deviceOn();b.disabled=false}
     else if('pushoff'in d){b.disabled=true;await deviceOff();render()}
