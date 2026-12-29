@@ -3,7 +3,7 @@
    its owner list (see supabase/). ---------- */
 const API='https://bhdzzohjzexevzphoerx.supabase.co',KEY='sb_publishable__IiOfN_NpVjcVkvuK4WpEg_taaqeUlQ';
 let pushKey='',device='';
-const COLS=['trips','options','bookings','days','expenses','reports','settings','notes'];
+const COLS=['trips','options','bookings','days','expenses','reports','settings','notes','photos'];
 const data=Object.fromEntries(COLS.map(c=>[c,{}]));
 let state='loading',problem='',writes=0,loading=false;
 const mem=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));v===null?localStorage.removeItem(k):localStorage.setItem(k,JSON.stringify(v))}catch{return null}};
@@ -19,7 +19,7 @@ async function http(path,body,token){
 const keep=j=>{session=j?.access_token?{token:j.access_token,refresh:j.refresh_token,until:Date.now()+(j.expires_in-60)*1000,email:j.user?.email||session?.email||''}:null;mem('wt-session',session)};
 function signOut(){keep(null);people=null;fresh=peeked=false;rawContacts=[];cstate='';opened.clear();for(const c of COLS)data[c]={};
   try{Object.keys(localStorage).filter(k=>k.startsWith('wt:')).forEach(k=>localStorage.removeItem(k))}catch{}
-  state='signin';problem='';location.hash='';render()}
+  dropWaiting();state='signin';problem='';location.hash='';render()}
 const renew=()=>renewing??=http('/auth/v1/token?grant_type=refresh_token',{refresh_token:session.refresh}).then(keep,e=>{
   if(!['offline','server'].includes(e.code)&&e.status!=429){keep(null);state='signin';render();throw{code:'signed_out'}}throw e}).finally(()=>renewing=null);
 async function rpc(name,body={}){
@@ -66,7 +66,7 @@ const store={
       const r=await rpc('app_load');pushKey=r.pushKey||'';
       if(w!=writes&&state=='ready')return;
       fillIn(r);mem('wt:docs',r.allowed?{docs:r.docs,pushKey,at:Date.now()}:null);
-      if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';if(r.allowed)setTimeout(sendDays);
+      if(state!='ready'&&r.allowed)firstTab();state=r.allowed?'ready':'waiting';problem='';if(r.allowed)setTimeout(()=>{sendDays();sendPhotos()});
     }catch(e){
       if(e?.code=='signed_out')state='signin';
       else{problem=explain(e);if(state!='ready')state='blocked'}
@@ -103,7 +103,8 @@ const gap=(a,b)=>Math.round((Date.UTC(...b.split('-').map((x,i)=>i==1?x-1:+x))-D
 const hours=(a,b)=>{if(!a||!b)return 0;const m=x=>{const[h,n]=x.split(':');return h*60+ +n};let d=m(b)-m(a);if(d<0)d+=1440;return cents(d/60)};
 const clock=t=>{if(!t)return'';let[h,m]=t.split(':');h=+h;return(h%12||12)+':'+m+(h<12?' AM':' PM')};
 const plural=(n,w)=>n+' '+w+(n==1?'':'s');
-const toast=m=>{const t=$('#toast');t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)};
+const toast=m=>{const t=$('#toast'),s=$('#pic .say');if(s)s.textContent=m; // an open photo covers the toast
+  t.textContent=m;t.hidden=false;clearTimeout(toast.t);toast.t=setTimeout(()=>t.hidden=true,3500)};
 const fail=e=>'This may not have saved. '+(explain(e));
 
 const gate=()=>state=='ready'?'':head()+'<div class="w">'+(state=='signin'?`<form class="auth" id="auth"><h2>Sign in</h2><label>Email<input id="a-email" type="email" autocomplete="username" required></label><label>Password<input id="a-pass" type="password" autocomplete="current-password" required></label><p class="warn" id="aerr" role="alert"></p><button class="btn">Sign in</button></form>`
@@ -532,7 +533,127 @@ function reportTab(t){
   st('Notes',r.notes?'<button class="txt" data-copy>Copy notes</button>':'')+`<div class="sec p"><p class="notes">${r.notes?esc(r.notes):'Notes from each day are put together here.'}</p></div>`;
   return h;
 }
-const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],report:['Report',reportTab]};
+/* ---------- Photos. The files are in a private bucket; data.photos holds one row for each. A new photo waits on this
+   phone until it is uploaded, so adding one works without a signal. ---------- */
+const BUCKET='trip-photos',pics=t=>[...list('photos',t.id),...waiting.filter(p=>p.tripId==t.id&&!data.photos[p.id])].sort((a,b)=>(a.date+a.time+a.id).localeCompare(b.date+b.time+b.id));
+let waiting=[],uploading=false,stuck='',shown='',readying=0;const links={};
+const pdb=()=>pdb.p??=new Promise((ok,no)=>{const r=indexedDB.open('wt-photos',1);r.onupgradeneeded=()=>r.result.createObjectStore('q',{keyPath:'id'});r.onsuccess=()=>ok(r.result);r.onerror=()=>{pdb.p=null;no(r.error)}});
+const queue=async(mode,fn)=>{const d=await pdb();return new Promise((ok,no)=>{const t=d.transaction('q',mode),r=fn(t.objectStore('q'));t.oncomplete=()=>ok(r.result);t.onerror=t.onabort=()=>no(t.error||r.error)})};
+const wait=({blob,thumb,...p})=>({...p,url:URL.createObjectURL(thumb)});
+async function loadWaiting(){for(const p of waiting)URL.revokeObjectURL(p.url);waiting=(await queue('readonly',s=>s.getAll())).map(wait);render()}
+const dropWaiting=()=>{for(const p of waiting)URL.revokeObjectURL(p.url);waiting=[];stuck='';for(const k in links)delete links[k];return queue('readwrite',s=>s.clear()).catch(()=>{})};
+// The time a photo was taken is in the camera's own data (EXIF). Without it, the file's date is used.
+async function takenAt(f){
+  try{
+    const v=new DataView(await f.slice(0,262144).arrayBuffer());
+    if(v.getUint16(0)==0xffd8)for(let i=2;i+10<v.byteLength;){
+      const m=v.getUint16(i),n=v.getUint16(i+2);
+      if(m==0xffe1&&v.getUint32(i+4)==0x45786966){
+        const b=i+10,le=v.getUint16(b)==0x4949,u2=o=>v.getUint16(b+o,le),u4=o=>v.getUint32(b+o,le);
+        const find=(d,tag)=>{for(let k=0,c=u2(d);k<c;k++){const o=d+2+k*12;if(u2(o)==tag)return u4(o+8)}};
+        const sub=find(u4(4),0x8769),at=sub&&find(sub,0x9003);
+        if(at){const s=String.fromCharCode(...new Uint8Array(v.buffer,b+at,19)).match(/^(\d{4}):(\d\d):(\d\d) (\d\d):(\d\d):(\d\d)/);if(s&&+s[1]>2000)return{date:`${s[1]}-${s[2]}-${s[3]}`,time:s[4]+s[5]+s[6]}}
+        break;
+      }
+      if((m&0xff00)!=0xff00||m==0xffda)break;i+=2+n;
+    }
+  }catch{}
+  const d=new Date(f.lastModified||Date.now());return{date:iso(d),time:[d.getHours(),d.getMinutes(),d.getSeconds()].map(x=>String(x).padStart(2,'0')).join('')};
+}
+// Saved as JPEG, at most 3000 pixels long: enough to read a nameplate. The location the camera stored is left out.
+async function shrink(img,long,q){
+  const k=Math.min(1,long/Math.max(img.naturalWidth,img.naturalHeight)),c=document.createElement('canvas');c.width=Math.round(img.naturalWidth*k);c.height=Math.round(img.naturalHeight*k);
+  const x=c.getContext('2d');x.fillStyle='#fff';x.fillRect(0,0,c.width,c.height);x.drawImage(img,0,0,c.width,c.height);
+  const b=await new Promise(r=>c.toBlob(r,'image/jpeg',q)),out={b,w:c.width,h:c.height};c.width=c.height=0;if(!b)throw Error('no picture');return out;
+}
+async function addPhotos(files,t){
+  let bad=0;readying=files.length;stuck='';render();
+  for(const f of files){
+    const url=URL.createObjectURL(f);
+    try{
+      const img=new Image();img.src=url;await img.decode();
+      const at=await takenAt(f),big=await shrink(img,3000,.85),small=await shrink(img,400,.7);
+      const p={id:store.id(),tripId:t.id,...at,w:big.w,h:big.h,size:big.b.size,blob:big.b,thumb:small.b};
+      await queue('readwrite',s=>s.put(p));waiting.push(wait(p));
+    }catch{bad++}
+    URL.revokeObjectURL(url);readying--;render();sendPhotos();
+  }
+  if(bad)toast(`${plural(bad,'photo')} could not be added. Check the space left on this phone and try again.`);
+}
+async function files(path,o={},again){
+  if(!session)throw{code:'signed_out'};if(Date.now()>session.until)await renew();
+  let r;try{r=await fetch(API+'/storage/v1/object/'+path,{...o,headers:{apikey:KEY,Authorization:'Bearer '+session.token,...o.headers}})}catch{throw{code:'offline'}}
+  if(r.ok)return r;const j=await r.json().catch(()=>null);
+  if(!again&&(r.status==401||/jwt|exp/i.test(j?.message||''))){await renew();return files(path,o,true)}
+  throw{code:r.status>=500?'server':String(j?.statusCode||r.status),status:r.status};
+}
+const post=(path,b)=>files(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+const put=(path,b)=>files(`${BUCKET}/${path}`,{method:'POST',headers:{'Content-Type':'image/jpeg','cache-control':'max-age=31536000'},body:b}).catch(e=>{if(e.code!='409')throw e}); // 409: an earlier try did arrive
+async function sendPhotos(){
+  if(uploading||state!='ready'||!session)return;uploading=true;let n=0;
+  try{
+    for(let p;p=waiting.find(p=>data.trips[p.tripId]);){
+      const x=await queue('readonly',s=>s.get(p.id)),path=p.tripId+'/'+p.id;
+      if(x){await put(path+'.jpg',x.blob);await put(path+'.t.jpg',x.thumb);
+        const{blob,thumb,id,...row}=x;(links[id]??={}).t??=p.url;await store.save('photos',id,{...row,addedAt:new Date().toISOString()});await queue('readwrite',s=>s.delete(id))}
+      waiting=waiting.filter(w=>w.id!=p.id);stuck='';n++;render();
+    }
+  }catch(e){stuck=['offline','server'].includes(e?.code)?'They upload by themselves when you have a signal and the app is open.':'The upload was refused. Tell Claude in your project.'}
+  finally{uploading=false;render()}
+}
+// Links to the small pictures work for an hour and are asked for in one go.
+let asking=false;
+async function askLinks(t){
+  const need=list('photos',t.id).filter(p=>!links[p.id]?.t||links[p.id].until<Date.now());if(asking||!need.length)return;asking=true;
+  try{const r=await(await post('sign/'+BUCKET,{expiresIn:3600,paths:need.map(p=>`${t.id}/${p.id}.t.jpg`)})).json();
+    r.forEach((x,i)=>{if(x.signedURL)links[need[i].id]={...links[need[i].id],t:API+'/storage/v1'+x.signedURL,until:Date.now()+3300000}});asking=false;render()}catch{setTimeout(()=>asking=false,5000)}
+}
+const taken=p=>`${short(p.date)}, ${clock(p.time.slice(0,2)+':'+p.time.slice(2,4))}`;
+function photosTab(t){
+  const all=pics(t),w=waiting.filter(p=>p.tripId==t.id).length,saved=all.length-w,mb=all.reduce((n,p)=>n+(p.size||0),0)/1048576,days=[...new Set(all.map(p=>p.date))];
+  setTimeout(()=>askLinks(t));
+  return`<label class="btn wide pick2">Add photos<input type="file" accept="image/*" multiple data-photos></label>`+
+    (readying?`<p class="m mid2">Getting ${plural(readying,'photo')} ready…</p>`:w?`<div class="sec p wait"><b>${uploading?`Uploading, ${w} to go`:`${plural(w,'photo')} not uploaded yet`}</b><p class="m">${uploading?'Keep the app open until this is done.':stuck||'They upload when the app is open and has a signal.'}</p>${uploading?'':'<button class="chkb" data-sendpics>Try now</button>'}</div>`:'')+
+    (all.length?days.map(d=>st(esc(short(d)))+`<div class="pics">${all.filter(p=>p.date==d).map(p=>{const u=p.url||links[p.id]?.t;return`<button data-pic="${esc(p.id)}" aria-label="Photo, ${esc(taken(p))}">${u?`<img src="${esc(u)}" alt="" loading="lazy">`:''}${p.url?`<i>${icon('M12 19V6M6 12l6-6 6 6')}</i>`:''}</button>`}).join('')}</div>`).join('')+
+      (saved?`<button class="btn b2 wide" data-zip>Download all ${saved>1?saved:''}</button>`:'')+`<p class="m mid2">${plural(all.length,'photo')}, ${mb<10?mb.toFixed(1):Math.round(mb)} MB</p>`
+      :'<div class="empty"><p>Photos you add are private and stay with this trip. They are sorted by the day they were taken.</p></div>');
+}
+const pdlg=document.createElement('dialog');pdlg.id='pic';document.body.append(pdlg);pdlg.addEventListener('close',()=>{shown='';if(pdlg.big)URL.revokeObjectURL(pdlg.big);pdlg.big='';pdlg.innerHTML=''});
+async function showPic(id){
+  const t=cur,all=pics(t),i=all.findIndex(p=>p.id==id),p=all[i];if(!p)return pdlg.close();shown=id;armed='';
+  const step=(k,l,d)=>all[k]?`<button class="chkb" data-pic="${esc(all[k].id)}" aria-label="${l}">${icon(d)}</button>`:'<span></span>';
+  pdlg.innerHTML=`<div class="top"><b>${esc(taken(p))}</b><button class="txt" data-picclose>Close</button></div><div class="big"><img src="${esc(p.url||links[id]?.t||'')}" alt="Photo, ${esc(taken(p))}"></div><div class="bar">${step(i-1,'Earlier photo','M15 6l-6 6 6 6')}<button class="txt warn" data-picdel="${esc(id)}">Delete photo</button>${step(i+1,'Later photo','M9 6l6 6-6 6')}</div><p class="m say" role="status"></p>`;
+  if(!pdlg.open)pdlg.showModal();
+  try{const b=p.url?(await queue('readonly',s=>s.get(id)))?.blob:await(await files(`authenticated/${BUCKET}/${t.id}/${id}.jpg`)).blob();
+    if(!b||shown!=id)return;if(pdlg.big)URL.revokeObjectURL(pdlg.big);pdlg.big=URL.createObjectURL(b);pdlg.querySelector('img').src=pdlg.big}catch{if(shown==id)toast('The full picture needs a signal.')}
+}
+async function deletePic(id){
+  const t=cur,all=pics(t),i=all.findIndex(p=>p.id==id),near=(all[i+1]||all[i-1])?.id;
+  if(waiting.some(p=>p.id==id)){if(uploading){toast('Wait until the upload is done.');return}await queue('readwrite',s=>s.delete(id));waiting=waiting.filter(p=>p.id!=id)}
+  if(data.photos[id]){await files(BUCKET,{method:'DELETE',headers:{'Content-Type':'application/json'},body:JSON.stringify({prefixes:[`${t.id}/${id}.jpg`,`${t.id}/${id}.t.jpg`]})});await store.hide('photos',id)}
+  last='';render();near?showPic(near):pdlg.close();toast('Photo deleted');
+}
+// One zip file with a folder for the trip. Names start with the date and time, so they sort in order.
+const crcs=Uint32Array.from({length:256},(_,n)=>{for(let k=0;k<8;k++)n=n&1?0xedb88320^n>>>1:n>>>1;return n});
+const crc=a=>{let c=~0;for(let i=0;i<a.length;i++)c=crcs[(c^a[i])&255]^c>>>8;return~c>>>0};
+function zipper(){
+  const parts=[],dir=[];let at=0,n=0,size=0;
+  return{async add(name,date,time,blob){
+      const nm=new TextEncoder().encode(name),c=crc(new Uint8Array(await blob.arrayBuffer())),[Y,M,D]=date.split('-').map(Number);
+      const h=new DataView(new ArrayBuffer(26));[20,0x800,0,+time.slice(0,2)<<11|+time.slice(2,4)<<5|+time.slice(4,6)>>1,Y-1980<<9|M<<5|D].forEach((v,i)=>h.setUint16(i*2,v,true));
+      h.setUint32(10,c,true);h.setUint32(14,blob.size,true);h.setUint32(18,blob.size,true);h.setUint16(22,nm.length,true);
+      parts.push(new Uint8Array([80,75,3,4]),h.buffer,nm,blob);
+      const e=new DataView(new ArrayBuffer(14));e.setUint32(10,at,true);dir.push(new Uint8Array([80,75,1,2,20,0]),h.buffer,e.buffer,nm);
+      at+=30+nm.length+blob.size;size+=46+nm.length;n++},
+    done(){const e=new DataView(new ArrayBuffer(22));e.setUint32(0,0x06054b50,true);e.setUint16(8,n,true);e.setUint16(10,n,true);e.setUint32(12,size,true);e.setUint32(16,at,true);return new Blob([...parts,...dir,e.buffer],{type:'application/zip'})}};
+}
+async function downloadAll(t,b){
+  const all=list('photos',t.id).sort((a,b)=>(a.date+a.time+a.id).localeCompare(b.date+b.time+b.id)),z=zipper(),dir=`${t.customer} ${t.start}`.replace(/[^\w ,&()-]+/g,' ').replace(/\s+/g,' ').trim();let i=0;
+  for(const p of all){b.textContent=`Getting ${++i} of ${all.length}…`;await z.add(`${dir}/${p.date} ${p.time} ${String(i).padStart(3,'0')}.jpg`,p.date,p.time,await(await files(`authenticated/${BUCKET}/${t.id}/${p.id}.jpg`)).blob())}
+  const a=document.createElement('a'),u=URL.createObjectURL(z.done());a.href=u;a.download=dir+' photos.zip';document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),60000);
+}
+document.addEventListener('change',e=>{if(!('photos'in(e.target.dataset||{})))return;const f=[...e.target.files],t=cur;e.target.value='';e.target.blur();if(f.length&&t)addPhotos(f,t)});
+const DT={trip:['Trip',tripTab],bookings:['Bookings',bookingsTab],days:['Days',daysTab],photos:['Photos',photosTab],report:['Report',reportTab]};
 function tripView(t,dt){
   if(t.cancelled)return cancelledView(t);
   const n=next(t),w=waits(t);
@@ -616,7 +737,7 @@ addEventListener('pointerdown',()=>{down=true},true);
 for(const e of['pointerup','pointercancel'])addEventListener(e,()=>{down=false;if(due)setTimeout(render)},true);
 function render(){
   if(down){due=true;return}due=false;
-  const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|report))?$/);cur=m&&data.trips[m[1]]||null;
+  const m=location.hash.match(/^#t-(.+?)(?:-(trip|bookings|days|photos|report))?$/);cur=m&&data.trips[m[1]]||null;
   if(typing()&&state=='ready')return;
   // A trip shows its contact's phone, so it uses the contacts kept on this phone, or loads them once.
   if(cur&&state=='ready'&&!people&&!peeked){peeked=true;const kept=mem('wt:contacts');kept?merge(kept):setTimeout(()=>cstate||loadContacts())}
@@ -785,6 +906,11 @@ document.addEventListener('click',async e=>{
       for(const x of gone)await store.hide('bookings',x.id);
       await store.save('trips',t.id,{cancelled:null,completed:false,cancelDone:null});tab=group(data.trips[t.id]);last='';render();scrollTo(0,0);toast('Trip is back in '+TABS[tab][0])}
     else if(d.bkdone){b.disabled=true;await store.save('trips',cur.id,{cancelDone:{...cur.cancelDone,[d.bkdone]:!cur.cancelDone?.[d.bkdone]}})}
+    else if(d.pic)await showPic(d.pic);
+    else if('picclose'in d)pdlg.close();
+    else if(d.picdel){if(armed!='pic'){armed='pic';b.textContent='Tap again to delete'}else{armed='';b.disabled=true;try{await deletePic(d.picdel)}finally{b.disabled=false}}}
+    else if('sendpics'in d){stuck='';sendPhotos();render()}
+    else if('zip'in d){const was=b.textContent;b.disabled=true;try{await downloadAll(cur,b);toast('Photos downloaded')}catch{toast('The download stopped. Check your connection and try again.')}finally{b.disabled=false;b.textContent=was;last='';render()}}
     else if('complete'in d){const c=!cur.completed;b.disabled=true;await store.save('trips',cur.id,{completed:c});tab=group(cur);render();toast((c?'Moved to ':'Moved back to ')+TABS[tab][0])}
     else if(d.form=='contact')openForm('contact',{});
     else if(d.form=='details'){const c=people.find(x=>x.id==d.c),p=d.p===''?c:c.people[d.p];openForm('details',{co:c.id,company:c.person?'':c.name,who:p==c&&!c.person?'':p.name,pid:p.pid||'',has:CF.map(f=>f[0]).filter(f=>p[f])})}
@@ -822,7 +948,7 @@ document.addEventListener('click',async e=>{
     else if('usehours'in d){const[a,z]=d.usehours.split('|');$('#f-svcFrom').value=a;$('#f-svcTo').value=z;mem(dkey(form),raw());b.hidden=true}
     else if(d.jump)jump(d.jump);
     else if('approve'in d){if(armed!='approve'){armed='approve';render()}else{armed='';const r=report(cur);b.disabled=true;await store.save('reports',cur.id,{tripId:cur.id,body:frozen(cur,r),missing:r.miss,approvedAt:new Date().toISOString()});toast('Report approved')}}
-    else if('out'in d){if(Object.keys(unsent()).length&&armed!='out'){armed='out';b.textContent='Tap again to lose unsent notes';toast('Some day notes have not been sent yet.');return}armed='';b.disabled=true;await deviceOff().catch(()=>{});signOut()}
+    else if('out'in d){const n=Object.keys(unsent()).length,w=waiting.length;if((n||w)&&armed!='out'){armed='out';b.textContent=`Tap again to lose ${[n&&'unsent notes',w&&plural(w,'photo')].filter(Boolean).join(' and ')}`;toast(n?'Some day notes have not been sent yet.':'Some photos are not uploaded yet.');return}armed='';b.disabled=true;await deviceOff().catch(()=>{});signOut()}
     else if('check'in d){b.disabled=true;await store.checkNow();setTimeout(()=>store.load(),4000)}
     else if('pushon'in d){b.disabled=true;await deviceOn();b.disabled=false}
     else if('pushoff'in d){b.disabled=true;await deviceOff();render()}
@@ -854,6 +980,7 @@ if(/(access_token|error)=/.test(location.hash)){
 }
 state=session?'loading':'signin';if(session)store.open();render();
 if(session)store.load();
+loadWaiting().then(sendPhotos).catch(()=>{});addEventListener('online',()=>sendPhotos());
 const again=()=>{if(['ready','blocked'].includes(state)&&!document.hidden&&session)store.load()};
 document.addEventListener('visibilitychange',again);setInterval(again,60000);setInterval(()=>{if(checking())again()},8000);
 document.addEventListener('visibilitychange',()=>document.hidden||lookDevice().catch(()=>{}));
